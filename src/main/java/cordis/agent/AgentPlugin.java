@@ -47,15 +47,15 @@ public class AgentPlugin implements Component {
             throw new IllegalArgumentException("AgentPlugin requires config \"llm\""
                     + " of type LlmClient (got: " + (llm == null ? "null" : llm.getClass()) + ")");
         }
-int maxSteps = (int) number(config, "maxSteps", 8);
-SystemProvider system = systemOf(config.get("system"));
-boolean statsEnabled = Boolean.TRUE.equals(config.get("statsEnabled"));
+        int maxSteps = (int) number(config, "maxSteps", 8);
+        SystemProvider system = systemOf(config.get("system"));
+        boolean statsEnabled = Boolean.TRUE.equals(config.get("statsEnabled"));
 
-// 同一 fiber 内直接传引用：两个服务同生共死，不存在解析时序问题
-ToolService tools = new ToolService(ctx);
-final AgentService agent = new AgentService(ctx, (LlmClient) llm, tools,
-maxSteps, system, statsEnabled);
-return () -> agent.shutdown();
+        // 同一 fiber 内直接传引用：两个服务同生共死，不存在解析时序问题
+        ToolService tools = new ToolService(ctx);
+        final AgentService agent = new AgentService(ctx, (LlmClient) llm, tools,
+                maxSteps, system, statsEnabled);
+        return () -> agent.shutdown();
     }
 
     /** String → 常量基底；SystemProvider → 直接使用；两者叠加，null → 无 system */
