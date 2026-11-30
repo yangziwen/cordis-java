@@ -1,5 +1,5 @@
 module.exports = {
-    title: 'cordis-java 教程',
+    title: 'Cordis-Java 教程',
     description: '从 0 构建一个 Agent：以 cordis-java 为标本，讲清楚一个可长期运行的 agent 到底由哪些零件构成',
     base: '/cordis-java/',
     head: [
