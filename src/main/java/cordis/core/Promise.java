@@ -114,13 +114,24 @@ public class Promise<T> {
     /**
      * 同步映射（对应 {@code then(v => mapper(v))}）。
      * mapper 在主循环执行，抛出异常则下游转为 rejected。
+     *
+     * <p><b>不展平</b>（与 JS 的 then 不同，Java 类型系统表达不了自动展平）：
+     * mapper 若返回 {@code Promise}，本链<b>不会等待它</b>，该 Promise 会原样
+     * 作为 value 流向下游——几乎总是误用的信号（想要 {@code then(() -> offload(x))}
+     * 这类写法时，应改用 {@link #thenAsync}）。此时会打 WARN 指路。
      */
     public <R> Promise<R> then(final Function<? super T, ? extends R> mapper) {
         final Promise<R> next = new Promise<>(scheduler);
         onSettled(() -> {
             if (state == State.FULFILLED) {
                 try {
-                    next.fulfill(mapper.apply(value));
+                    final R mapped = mapper.apply(value);
+                    if (mapped instanceof Promise) {
+                        LOG.warn("then() mapper returned a Promise — it will NOT be awaited"
+                                + " and the promise itself flows downstream as value;"
+                                + " use thenAsync() to chain it ({})", mapped);
+                    }
+                    next.fulfill(mapped);
                 } catch (Throwable t) {
                     next.reject(t);
                 }
