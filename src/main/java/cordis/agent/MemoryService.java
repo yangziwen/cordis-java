@@ -91,6 +91,9 @@ public class MemoryService extends Service {
                     + "SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ? "
                     + "FROM messages WHERE session_id = ?";
 
+    /** 会话标题长度上限：侧边栏一行放得下的量级，超出用省略号 */
+    private static final int TITLE_MAX = 40;
+
     private final SqliteService db;
 
     /**
@@ -196,21 +199,41 @@ public class MemoryService extends Service {
         return ctx.scheduler.offload(this::sessionsSync);
     }
 
+    /**
+     * 会话列表（带标题），最近更新的在前。
+     *
+     * <p>标题取该会话的第一条用户消息：在库里用相关子查询取 {@code seq} 最小的 user 行，
+     * 再在 Java 侧压成一行并截断——换行与首尾空白用 SQL 处理反而更绕，而 {@code substr}
+     * 还需要在 SQL 里写死字符数。多一条消息就多一次子查询，但每个会话只命中索引的第一条，
+     * 会话量级下开销可忽。
+     */
     public List<SessionInfo> sessionsSync() {
         assertNotMainLoop("MemoryService.sessionsSync");
         List<Map<String, Object>> rows = db.query(
-                "SELECT s.id, s.created_at, s.updated_at, COUNT(m.id) AS message_count "
+                "SELECT s.id, s.created_at, s.updated_at, COUNT(m.id) AS message_count, "
+                        + "(SELECT content FROM messages WHERE session_id = s.id AND role = 'user' "
+                        + "ORDER BY seq LIMIT 1) AS first_question "
                         + "FROM sessions s LEFT JOIN messages m ON m.session_id = s.id "
                         + "GROUP BY s.id ORDER BY s.updated_at DESC");
         List<SessionInfo> list = new ArrayList<>(rows.size());
         for (Map<String, Object> row : rows) {
             list.add(new SessionInfo(
                     (String) row.get("id"),
+                    title(row.get("first_question")),
                     asLong(row.get("created_at")),
                     asLong(row.get("updated_at")),
                     (int) asLong(row.get("message_count"))));
         }
         return list;
+    }
+
+    /** 首问 → 单行标题：压空白、去首尾、截断 */
+    private static String title(Object content) {
+        if (content == null) {
+            return "";
+        }
+        String flat = content.toString().replaceAll("\\s+", " ").trim();
+        return flat.length() > TITLE_MAX ? flat.substring(0, TITLE_MAX) + "…" : flat;
     }
 
     /** 读取会话的问答主干（qa=1：用户问题 + 模型终答），按 seq 升序 */

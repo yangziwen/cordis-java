@@ -588,6 +588,7 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 | POST | `/chat` | 加 `"stream":true` 或 `Accept: text/event-stream` → 逐帧 `data: {"type":...}` |
 | POST | `/reset` | `{"session":"..."}` 删除该会话的库内历史与内存缓存 |
 | POST | `/history` | `{"session":"..."}` → `{"session","count","messages":[{"role","content"}]}` 回放问答主干（qa=1，工具过程不返回） |
+| GET | `/sessions` | → `{"count","sessions":[{"id","title","createdAt","updatedAt","messages"}]}` 会话列表，最近活跃在前；`title` 取首条用户消息（压成一行、超 40 字截断） |
 
 SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`tool_start`、`tool`（工具结果）、`final`、`error`。
 
@@ -607,7 +608,7 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 ### 网页控制台
 
 命令行交互不适合演示与长文阅读，而服务端已经把 `/chat`（SSE）、`/health`、`/reset`、
-`/history` 都备好了——**再加一个前端工程是浪费**。这里只做了一页：
+`/history`、`/sessions` 都备好了——**再加一个前端工程是浪费**。这里只做了一页：
 `src/main/resources/web/index.html`，单文件、零依赖、零构建，由 `AgentServer` 在根路径直接吐出。
 
 它带来三个结构性好处：
@@ -617,9 +618,18 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 3. **零协议转换**。浏览器手写 SSE 解析（`ReadableStream` 按 `\n\n` 切帧），与服务端帧格式一一对应；
    换成任何 HTTP 客户端都能复用同一套接口。
 
-功能区分为：头部（模型与工具数、会话 id、重置）、对话流（过程与终答分开渲染）、输入框。
-工具调用折叠在 `<details>` 里，默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
-会话 id 存 `localStorage`，与命令行共用同一个 id 时打开页面会自动回放问答主干。
+功能分成左右两栏：
+
+- **左栏**是历史会话列表（`GET /sessions`），每项显示标题、消息数与相对时间，最近活跃的在前。
+  标题不是另存的字段，而是**该会话第一条用户消息**——SQL 里用相关子查询取 `seq` 最小的 user 行，
+  再在 Java 侧压成一行、超过 40 字截断。这样不必新增表结构，也不必在写入路径上维护「标题」这一列，
+  代价是列表查询多做一次索引命中。列表在每轮对话结束（收到 `final`）和重置后自动刷新。
+- **右栏**是对话本身：头部摘要（模型与工具数）、对话流、输入框。工具调用折叠在 `<details>` 里，
+  默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
+
+顶部「＋ 新会话」生成一个新的 `web-xxxxxx` id 并清屏；点列表里的任一会话切换过去，「重置」删除当前会话。
+会话 id 存 `localStorage`（`cordis.session`），与命令行共用同一个 id 时打开页面会自动回放问答主干。
+窄屏（≤720px）左栏退化成可横向滚动的条，不占高度。
 
 已知取舍：页面不做 Markdown 渲染（纯 `textContent`，避免引入解析器与 XSS 面）；模型输出若含
 `**粗体**` 会原样显示。需要富文本时可以换成流式 Markdown 库，但那已不属于「最小网页外壳」的范围。

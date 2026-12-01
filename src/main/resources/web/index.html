@@ -6,35 +6,66 @@
 <title>Cordis Agent</title>
 <style>
   :root {
-    --bg: #fff; --fg: #1f2328; --dim: #6b7280; --line: #e5e7eb;
-    --me: #eef2ff; --tool: #f6f8fa; --err: #fef2f2; --errfg: #b91c1c; --accent: #2f6feb;
+    --bg: #fff; --fg: #1f2328; --dim: #6b7280; --line: #e5e7eb; --side: #fafafa;
+    --me: #eef2ff; --tool: #f6f8fa; --err: #fef2f2; --errfg: #b91c1c;
+    --accent: #2f6feb; --accent-weak: #eef4ff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0d1117; --fg: #e6edf3; --dim: #8b949e; --line: #21262d;
-      --me: #182034; --tool: #161b22; --err: #2a1416; --errfg: #ff9b9b; --accent: #4b8bf5;
+      --bg: #0d1117; --fg: #e6edf3; --dim: #8b949e; --line: #21262d; --side: #0b0f14;
+      --me: #182034; --tool: #161b22; --err: #2a1416; --errfg: #ff9b9b;
+      --accent: #4b8bf5; --accent-weak: #16233b;
     }
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    margin: 0; height: 100vh; overflow: hidden;
     background: var(--bg); color: var(--fg);
     font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
   }
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
-  header strong { font-size: 15px; }
-  #meta { font-size: 12px; color: var(--dim); }
-  header .spacer { flex: 1; }
-  #session {
-    width: 150px; padding: 4px 8px; font-size: 12px;
-    border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg);
-  }
   button {
-    padding: 5px 12px; font-size: 13px; cursor: pointer;
-    border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg);
+    font: inherit; cursor: pointer; color: var(--fg);
+    border: 1px solid var(--line); border-radius: 6px; background: transparent;
   }
   button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
+
+  .app { display: flex; height: 100%; }
+
+  /* ---------- 左栏：会话列表 ---------- */
+  aside {
+    display: flex; flex-direction: column; width: 250px; flex: 0 0 250px;
+    background: var(--side); border-right: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px; }
+  .brand strong { flex: 1; font-size: 14px; }
+  #new { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
+  .sessions { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .empty { padding: 12px 6px; font-size: 12px; color: var(--dim); }
+  .session {
+    display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; overflow: hidden;
+    margin-bottom: 4px; padding: 7px 9px; text-align: left;
+    border: 1px solid transparent; border-radius: 8px;
+  }
+  .session:hover { border-color: var(--line); color: var(--fg); background: var(--bg); }
+  .session.on { background: var(--accent-weak); border-color: var(--accent); }
+  .session.on:hover { color: var(--fg); }
+  .s-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .s-meta { font-size: 11px; color: var(--dim); }
+  .side-foot { padding: 10px 12px; border-top: 1px solid var(--line); display: flex; gap: 6px; }
+  #session {
+    flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px;
+    border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg);
+  }
+  #reset { padding: 4px 10px; font-size: 12px; }
+
+  /* ---------- 右栏：对话 ---------- */
+  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+  }
+  #meta { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #log { flex: 1; overflow-y: auto; padding: 18px 16px 8px; }
   .turn { max-width: 820px; margin: 0 auto 18px; }
   .who { margin-bottom: 4px; font-size: 12px; color: var(--dim); }
@@ -55,26 +86,42 @@
     background: transparent; color: var(--fg);
   }
   #input:focus { outline: none; border-color: var(--accent); }
-  #send { height: 44px; }
+  #send { height: 44px; padding: 0 16px; }
   .cursor::after { content: "▌"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
+
+  /* 窄屏：左栏改成横向滚动的条，不占高度 */
+  @media (max-width: 720px) {
+    .app { flex-direction: column; }
+    aside { width: auto; flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--line); }
+    .sessions { display: flex; gap: 6px; overflow-x: auto; padding: 0 8px 8px; }
+    .session { flex: 0 0 180px; width: 180px; margin-bottom: 0; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <strong>Cordis Agent</strong>
-  <span id="meta">连接中…</span>
-  <span class="spacer"></span>
-  <input id="session" title="会话 id：同一个 id 跨重启续接上下文">
-  <button id="reset" title="清空该会话的记忆">重置</button>
-</header>
+<div class="app">
+  <aside>
+    <div class="brand">
+      <strong>Cordis Agent</strong>
+      <button id="new" type="button" title="开一个全新会话">＋ 新会话</button>
+    </div>
+    <div id="sessions" class="sessions"></div>
+    <div class="side-foot">
+      <input id="session" title="会话 id：可直接填任意字符串续接历史">
+      <button id="reset" type="button" title="删除该会话的历史">重置</button>
+    </div>
+  </aside>
 
-<main id="log"></main>
-
-<form id="composer">
-  <textarea id="input" rows="1" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
-  <button id="send" type="submit">发送</button>
-</form>
+  <main class="pane">
+    <header><span id="meta">连接中…</span></header>
+    <div id="log"></div>
+    <form id="composer">
+      <textarea id="input" rows="1" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
+      <button id="send" type="submit">发送</button>
+    </form>
+  </main>
+</div>
 
 <script>
 (function () {
@@ -84,7 +131,9 @@
   var input = document.getElementById('input');
   var sendBtn = document.getElementById('send');
   var resetBtn = document.getElementById('reset');
+  var newBtn = document.getElementById('new');
   var sessionBox = document.getElementById('session');
+  var sideBox = document.getElementById('sessions');
   var meta = document.getElementById('meta');
 
   var KEY = 'cordis.session';
@@ -92,6 +141,7 @@
   localStorage.setItem(KEY, session);
   sessionBox.value = session;
   var busy = false;
+  var sessionList = [];
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -103,6 +153,8 @@
   function scrollDown() {
     logBox.scrollTop = logBox.scrollHeight;
   }
+
+  // ---------- 对话渲染 ----------
 
   function addTurn(who, cls) {
     var wrap = el('div', 'turn ' + cls);
@@ -178,6 +230,8 @@
       finishTool(turn, ev);
     } else if (ev.type === 'final') {
       finishTurn(turn, ev);
+      // 首问落库后标题与排序都会变，收尾时刷新一次列表
+      loadSessions();
     } else if (ev.type === 'error') {
       failTurn(turn, ev.message);
     }
@@ -240,13 +294,64 @@
     });
   }
 
-  function loadHealth() {
-    fetch('/health').then(function (res) { return res.json(); }).then(function (h) {
-      meta.textContent = h.model + ' · ' + h.tools.length + ' 个工具 · 技能 ' + h.skills
-        + ' · 写入 ' + h.write + ' · 浏览器 ' + h.browser;
-    }).catch(function () {
-      meta.textContent = '服务未响应';
+  // ---------- 会话切换 ----------
+
+  function ago(ms) {
+    var diff = Date.now() - ms;
+    if (diff < 60000) return '刚刚';
+    if (diff < 3600000) return Math.floor(diff / 60000) + ' 分钟前';
+    if (diff < 86400000) return Math.floor(diff / 3600000) + ' 小时前';
+    if (diff < 604800000) return Math.floor(diff / 86400000) + ' 天前';
+    var date = new Date(ms);
+    return (date.getMonth() + 1) + '/' + date.getDate();
+  }
+
+  function renderSessions() {
+    sideBox.innerHTML = '';
+    if (!sessionList.length) {
+      sideBox.appendChild(el('div', 'empty', '还没有历史会话，发一条消息就会出现在这里'));
+      return;
+    }
+    sessionList.forEach(function (item) {
+      var row = el('button', 'session' + (item.id === session ? ' on' : ''));
+      row.type = 'button';
+      row.title = (item.title || item.id) + '\n' + item.id;
+      row.appendChild(el('span', 's-title', item.title || item.id));
+      row.appendChild(el('span', 's-meta',
+        (item.messages ? item.messages + ' 条 · ' : '') + ago(item.updatedAt)));
+      row.addEventListener('click', function () {
+        switchTo(item.id);
+      });
+      sideBox.appendChild(row);
     });
+  }
+
+  function loadSessions() {
+    fetch('/sessions').then(function (res) { return res.json(); }).then(function (data) {
+      sessionList = data.sessions || [];
+      renderSessions();
+    }).catch(function () {
+      // 列表拉不到不影响对话本身
+    });
+  }
+
+  // 切会话：换 id、清屏、回放该会话的问答主干
+  function switchTo(id) {
+    if (busy || !id || id === session) {
+      renderSessions();
+      return;
+    }
+    session = id;
+    sessionBox.value = id;
+    localStorage.setItem(KEY, id);
+    logBox.innerHTML = '';
+    renderSessions();
+    loadHistory();
+  }
+
+  function newSession() {
+    switchTo('web-' + Math.random().toString(36).slice(2, 8));
+    input.focus();
   }
 
   // 同一个 session 在终端里聊过，打开页面时先回放问答主干
@@ -265,6 +370,17 @@
       });
     }).catch(function () { /* 历史读不到不影响新对话 */ });
   }
+
+  function loadHealth() {
+    fetch('/health').then(function (res) { return res.json(); }).then(function (h) {
+      meta.textContent = h.model + ' · ' + h.tools.length + ' 个工具 · 技能 ' + h.skills
+        + ' · 写入 ' + h.write + ' · 浏览器 ' + h.browser;
+    }).catch(function () {
+      meta.textContent = '服务未响应';
+    });
+  }
+
+  // ---------- 交互 ----------
 
   document.getElementById('composer').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -287,8 +403,10 @@
     input.style.height = Math.min(input.scrollHeight, 180) + 'px';
   });
 
+  newBtn.addEventListener('click', newSession);
+
   resetBtn.addEventListener('click', function () {
-    if (busy || !window.confirm('清空会话 ' + session + ' 的记忆？')) return;
+    if (busy || !window.confirm('删除会话 ' + session + ' 的历史？')) return;
     fetch('/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -296,17 +414,16 @@
     }).then(function () {
       logBox.innerHTML = '';
       addTurn('系统', 'bot').bubble.textContent = '已清空会话 ' + session + '。';
+      loadSessions();
     });
   });
 
   sessionBox.addEventListener('change', function () {
-    session = sessionBox.value.trim() || session;
-    localStorage.setItem(KEY, session);
-    logBox.innerHTML = '';
-    loadHistory();
+    switchTo(sessionBox.value.trim() || session);
   });
 
   loadHealth();
+  loadSessions();
   loadHistory();
   input.focus();
 })();

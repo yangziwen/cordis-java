@@ -36,6 +36,7 @@ import cordis.agent.LlmClient;
 import cordis.agent.LlmMessage;
 import cordis.agent.MemoryPlugin;
 import cordis.agent.MemoryService;
+import cordis.agent.SessionInfo;
 import cordis.agent.SystemProvider;
 import cordis.agent.Tool;
 import cordis.agent.ToolComponent;
@@ -306,6 +307,7 @@ public final class AgentServer implements AutoCloseable {
             http.createContext("/chat", this::handleChat);
             http.createContext("/reset", this::handleReset);
             http.createContext("/history", this::handleHistory);
+            http.createContext("/sessions", this::handleSessions);
             http.setExecutor(Executors.newFixedThreadPool(HTTP_THREADS, r -> {
                 Thread thread = new Thread(r, "agent-server-http");
                 thread.setDaemon(true);
@@ -549,6 +551,39 @@ public final class AgentServer implements AutoCloseable {
             write(exchange, 200, JSON.writeValueAsBytes(body));
         } catch (Exception e) {
             LOG.warn("history failed, session={}", session, e);
+            writeError(exchange, 500, messageOf(e));
+        }
+    }
+
+    /**
+     * 会话列表：网页侧边栏用（id、首问标题、消息数、更新时间），最近活跃的在前。
+     * 与 /history 一样直接读库，不经过内存缓存——缓存只存历史内容，没有列表视图。
+     */
+    private void handleSessions(HttpExchange exchange) {
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod()))
+        {
+            writeError(exchange, 405, "use GET");
+            return;
+        }
+        try
+        {
+            List<SessionInfo> sessions = memory.sessionsSync();
+            ObjectNode body = JSON.createObjectNode();
+            body.put("count", sessions.size());
+            ArrayNode items = body.putArray("sessions");
+            for (SessionInfo info : sessions)
+            {
+                ObjectNode item = items.addObject();
+                item.put("id", info.id);
+                item.put("title", info.title);
+                item.put("createdAt", info.createdAt);
+                item.put("updatedAt", info.updatedAt);
+                item.put("messages", info.messageCount);
+            }
+            write(exchange, 200, JSON.writeValueAsBytes(body));
+        } catch (Exception e)
+        {
+            LOG.warn("sessions failed", e);
             writeError(exchange, 500, messageOf(e));
         }
     }
