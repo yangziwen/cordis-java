@@ -83,7 +83,7 @@
   .who { margin-bottom: 4px; font-size: 12px; color: var(--dim); }
   .bubble { padding: 10px 14px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
   .me .bubble { background: var(--me); }
-  .bot .bubble { border: 1px solid var(--line); }
+  .bot .bubble { border: 1px solid var(--line); white-space: normal; }
   .bot .bubble.err { border-color: var(--errfg); background: var(--err); color: var(--errfg); }
   .steps { font-size: 12px; color: var(--dim); }
   .steps:not(:empty) { margin-bottom: 8px; }
@@ -92,6 +92,38 @@
   details.tool summary { cursor: pointer; }
   details.tool pre { margin: 6px 0 2px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
   .foot { margin-top: 6px; font-size: 11px; color: var(--dim); }
+
+  /* ---------- markdown（.answer 里的渲染结果） ---------- */
+  /* 气泡的 pre-wrap 只服务用户消息；助手气泡装的是渲染后的 HTML，
+     留着它会把标签间的换行当成可见折行——回放历史时尤其明显 */
+  .answer > :first-child { margin-top: 0; }
+  .answer > :last-child { margin-bottom: 0; }
+  .answer p { margin: 0 0 8px; }
+  .answer h1, .answer h2, .answer h3, .answer h4 { margin: 12px 0 6px; line-height: 1.35; }
+  .answer h1 { font-size: 17px; }
+  .answer h2 { font-size: 16px; }
+  .answer h3, .answer h4 { font-size: 14px; }
+  .answer ul, .answer ol { margin: 0 0 8px; padding-left: 22px; }
+  .answer li { margin: 2px 0; }
+  .answer li > p { margin: 0; }
+  .answer code {
+    padding: 1px 4px; border-radius: 4px; font-size: 12.5px;
+    background: var(--tool); border: 1px solid var(--line);
+  }
+  .answer pre {
+    margin: 0 0 8px; padding: 8px 10px; overflow: auto; line-height: 1.5;
+    border-radius: 8px; background: var(--tool); border: 1px solid var(--line);
+  }
+  .answer pre code { padding: 0; border: none; background: none; font-size: 12.5px; }
+  .answer blockquote {
+    margin: 0 0 8px; padding: 2px 0 2px 10px;
+    border-left: 3px solid var(--line); color: var(--dim);
+  }
+  .answer table { margin: 0 0 8px; border-collapse: collapse; font-size: 13px; }
+  .answer th, .answer td { padding: 3px 8px; border: 1px solid var(--line); }
+  .answer th { background: var(--tool); text-align: left; }
+  .answer hr { margin: 10px 0; border: none; border-top: 1px solid var(--line); }
+  .answer a { color: var(--accent); }
   form { display: flex; gap: 10px; align-items: flex-end; padding: 12px 16px 16px; border-top: 1px solid var(--line); }
   #input {
     flex: 1; max-width: 820px; margin: 0 auto; padding: 10px 12px; min-height: 44px; max-height: 180px;
@@ -194,6 +226,7 @@
   </aside>
 </div>
 
+<script src="/vendor/marked.umd.js"></script>
 <script>
 (function () {
   'use strict';
@@ -227,6 +260,40 @@
 
   function scrollDown() {
     logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  // ---------- markdown ----------
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // marked 不消毒：只把「原始 HTML」这种 token 的文本转义掉，它就只会显示成字面量。
+  // 不能先把整段源码 escape —— 那样代码块与行内 code 里的 & < 会被二次转义，
+  // 输入里本来就是实体的 &lt; 还会变成 &amp;lt;，页面上就看到一串 &lt;。
+  if (window.marked) {
+    window.marked.use({
+      renderer: {
+        html: function (token) {
+          return esc(token && token.text != null ? token.text : token);
+        }
+      }
+    });
+  }
+
+  function md(src) {
+    if (!window.marked) return esc(src || '');   // 静态资源没加载成功也不能白屏
+    var html = window.marked.parse(src || '');
+    // 链接/图片的协议：marked 不管这个，javascript: 会被原样写进 href/src
+    html = html.replace(/\s(href|src)="([^"]*)"/gi, function (all, attr, url) {
+      if (!/^\s*(?:javascript|vbscript|data):/i.test(url)) return all;
+      if (attr.toLowerCase() === 'src' && /^data:image\//i.test(url)) return all;
+      return ' ' + attr + '="#"';
+    });
+    // 外链新开一页，并断开 window.opener
+    return html.replace(/<a href="(https?:[^"]*)"/gi,
+      '<a href="$1" target="_blank" rel="noopener"');
   }
 
   // ---------- 对话渲染 ----------
@@ -287,7 +354,7 @@
       // 取消发生在轮次边界，没有终答可给；说清“停在哪”比留一片空白强
       turn.answer.textContent = '⏹ 已停止。已跑完的步骤留在历史里，下一轮可以接着问。';
     } else {
-      turn.answer.textContent = ev.answer || '（模型没有给出文字）';
+      turn.answer.innerHTML = md(ev.answer || '（模型没有给出文字）');
     }
     var foot = '停止原因 ' + ev.stopReason + ' · ' + ev.steps + ' 轮 · '
       + ev.toolCalls + ' 次工具 · ' + ev.elapsedMs + 'ms';
@@ -667,7 +734,11 @@
         if (m.role === 'user') {
           addUser(m.content);
         } else if (m.role === 'assistant' && m.content) {
-          addTurn('Cordis', 'bot').bubble.textContent = m.content;
+          // 回放也套一层 .answer：markdown 的段落/代码块样式都挂在它上面
+          var turn = addTurn('Cordis', 'bot');
+          var ans = el('div', 'answer');
+          ans.innerHTML = md(m.content);
+          turn.bubble.appendChild(ans);
         }
       });
     }).catch(function () { /* 历史读不到不影响新对话 */ });

@@ -590,6 +590,7 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 | POST | `/stop` | `{"session":"..."}` → `{"session","stopping":true|false}` 打断该会话正在跑的一轮；被打断的那次请求以 `stopReason:CANCELLED` 收尾 |
 | POST | `/history` | `{"session":"..."}` → `{"session","count","messages":[{"role","content"}]}` 回放问答主干（qa=1，工具过程不返回） |
 | GET | `/sessions` | → `{"count","sessions":[{"id","title","createdAt","updatedAt","messages"}]}` 会话列表，最近活跃在前；`title` 取首条用户消息（压成一行、超 40 字截断） |
+| GET | `/vendor/marked.umd.js` | 页面依赖的第三方静态资源；白名单（不参与拼 classpath 路径），`Content-Type` 与一天缓存由服务端给 |
 | GET | `/files?path=素材` | → `{"path","entries":[{"name","type":"dir|file","sizeBytes"}]}` 列一层目录（不递归），`path` 省略即工作区根；走同一套沙箱，越界与不存在都回 400 |
 | POST | `/reveal` | `{"path":"素材/产品说明.md"}` → `{"path","target","opened":true}` 让系统文件管理器打开它所在的目录（访达 `open -R` 选中）；越界 400、不存在 404、没有图形界面 500 |
 
@@ -644,6 +645,10 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
   代价是列表查询多做一次索引命中。列表在每轮对话结束（收到 `final`）和重置后自动刷新。
 - **右栏**是对话本身：头部摘要（模型与工具数）、对话流、输入框。工具调用折叠在 `<details>` 里，
   默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
+  终答按 markdown 渲染（`marked`，只对「原始 HTML」这一类 token 转义，所以模型输出里的裸 `<script>` /
+  `<img onerror>` 只会显示成字面量；不能改成先转义整段源码——那样代码块和行内 `code` 里的 `& <` 会被
+  二次转义，页面上就会看到 `&lt;svg` 而不是 `<svg`。`javascript:` 链接降级成 `#`，外链加
+  `target=_blank rel=noopener`）。工具结果保持纯文本，那是排查用的原文。
 - **最右侧**是工作区文件树（`GET /files`，一次一层、不递归），默认只展开根目录，点目录才去读它的下一层，
   读过的层折叠再展开不再请求；「刷新」折回只展开根并重读。列目录复用 `FileSystemService.listSync`，
   所以树里的路径与 agent 能读到的范围一致——不会出现「树里有、模型读不到」。
@@ -803,5 +808,6 @@ src/main/java/cordis/
 | `playwright` | 1.65.1 | 官方主 pom 仍为 source/target 8；1.64+ 提供 `ariaSnapshot(AI)` 与 `getByRef` |
 | `slf4j-api` | 2.0.17 | 日志门面，2.x 基线 Java 8；框架仅依赖 API，不绑定实现 |
 | `slf4j-simple` | 2.0.17 | `runtime` scope 的便捷 binding（输出至 stderr），供 demo 与 AgentServer 直接运行；作为库引入时应替换为自有实现 |
+| `marked` | 18.0.5（前端，vendored） | 网页控制台的 markdown 渲染；UMD 单文件 42KB，进 `src/main/resources/web/vendor/`、由 `/vendor/` 路由供出，不走 CDN（本地/离线可用） |
 
 内核除了 `slf4j-api` 不依赖任何第三方库：`cordis.core` 其余只用 JDK 的 `java.util.concurrent` 与函数式接口。

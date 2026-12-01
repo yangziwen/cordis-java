@@ -191,6 +191,19 @@ public final class AgentServer implements AutoCloseable {
     /** 网页控制台的 classpath 位置；页面是单文件，读到内存后不再重复读盘 */
     private static final String WEB_PAGE = "/web/index.html";
 
+    /**
+     * 页面依赖的第三方静态资源：文件名 → Content-Type。<b>白名单</b>，
+     * 请求路径不参与拼 classpath 名字，所以 {@code /vendor/../application.properties}
+     * 这类穿越读不到任何东西。
+     */
+    private static final Map<String, String> VENDOR = new LinkedHashMap<>();
+
+    static
+    {
+        // markdown 渲染（UMD 构建，浏览器里直接用全局 marked）
+        VENDOR.put("marked.umd.js", "application/javascript; charset=utf-8");
+    }
+
     private static final String BASE_SYSTEM =
             "你可以调用工具。system 里如果有技能清单，遇到匹配的任务必须先 use_skill"
                     + " 加载该技能的正文，再严格按正文的指引操作；不得仅凭清单里的描述直接动手。"
@@ -222,6 +235,9 @@ public final class AgentServer implements AutoCloseable {
     private MemoryService memory;
 
     private final CountDownLatch stopped = new CountDownLatch(1);
+
+    /** 静态资源字节缓存：内容随 jar 版本固定，运行期不会变，读一次就够 */
+    private final Map<String, byte[]> vendorBytes = new ConcurrentHashMap<>();
 
     /** 网页控制台字节；首次请求时从 classpath 读入，之后复用 */
     private volatile byte[] webBytes;
@@ -333,6 +349,7 @@ public final class AgentServer implements AutoCloseable {
             http.createContext("/sessions", this::handleSessions);
             http.createContext("/files", this::handleFiles);
             http.createContext("/reveal", this::handleReveal);
+            http.createContext("/vendor", this::handleVendor);
             http.setExecutor(Executors.newFixedThreadPool(HTTP_THREADS, r -> {
                 Thread thread = new Thread(r, "agent-server-http");
                 thread.setDaemon(true);
@@ -449,6 +466,75 @@ public final class AgentServer implements AutoCloseable {
         } catch (Exception e)
         {
             LOG.warn("web page unreadable: {}", WEB_PAGE, e);
+            return null;
+        }
+    }
+
+    /**
+     * 页面用的第三方静态资源，例如 {@code /vendor/marked.umd.js}。
+     *
+     * <p>名字必须命中 {@link #VENDOR} 白名单：请求路径只用来查表，不参与拼
+     * classpath 位置，所以不存在穿越。缓存一天——内容跟着 jar 版本走，
+     * 不会在运行期变，回 304 之外的额外协商也没必要。
+     */
+    private void handleVendor(HttpExchange exchange) throws IOException {
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod()))
+        {
+            writeError(exchange, 405, "use GET");
+            return;
+        }
+        String path = exchange.getRequestURI().getPath();
+        String name = path.substring("/vendor/".length());
+        String type = VENDOR.get(name);
+        if (type == null)
+        {
+            writeError(exchange, 404, "no such asset: " + name);
+            return;
+        }
+        byte[] body = vendorBytes(name);
+        if (body == null)
+        {
+            writeError(exchange, 500, "classpath resource /web/vendor/" + name + " is missing");
+            return;
+        }
+        exchange.getResponseHeaders().set("Content-Type", type);
+        exchange.getResponseHeaders().set("Cache-Control", "public, max-age=86400");
+        // 不走 write()：那个助手固定设 application/json，静态脚本不能套
+        exchange.sendResponseHeaders(200, body.length);
+        try (OutputStream out = exchange.getResponseBody())
+        {
+            out.write(body);
+        }
+    }
+
+    /** 读静态资源字节并缓存；缺失返回 null（打包漏资源时让人看见 500，而不是空脚本） */
+    private byte[] vendorBytes(String name) {
+        byte[] cached = vendorBytes.get(name);
+        if (cached != null)
+        {
+            return cached;
+        }
+        InputStream in = AgentServer.class.getResourceAsStream("/web/vendor/" + name);
+        if (in == null)
+        {
+            LOG.warn("vendor asset missing: /web/vendor/{}", name);
+            return null;
+        }
+        try (InputStream stream = in)
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = stream.read(buffer)) > 0)
+            {
+                out.write(buffer, 0, read);
+            }
+            byte[] bytes = out.toByteArray();
+            vendorBytes.put(name, bytes);
+            return bytes;
+        } catch (Exception e)
+        {
+            LOG.warn("vendor asset unreadable: /web/vendor/{}", name, e);
             return null;
         }
     }
