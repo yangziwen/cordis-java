@@ -944,7 +944,8 @@ System.out.println("[agent-server] debug: " + (server.config.debug()
         System.out.println("  --bind <host>     绑定地址，默认 " + DEFAULT_HOST);
         System.out.println("  --root <dir>      工作区目录，默认 ./agent-workspace");
         System.out.println("  --skills <dir>    技能目录，默认 <root>/skills");
-        System.out.println("  --max-steps <n>   单次对话的模型轮数上限，默认 32"
+        System.out.println("  --max-steps <n>   单次对话的模型轮数上限，默认 "
+                + AgentPlugin.DEFAULT_MAX_STEPS
                 + "（打满后强制收尾：不带工具再问一次出总结）");
         System.out.println("  --max-sessions <n> 内存会话缓存上限，默认 512"
                 + "（历史持久化在 <root>/memory.db，缓存清空不丢数据）");
@@ -989,7 +990,7 @@ System.out.println("  --debug            观测模式：SSE 推 stats 帧、fina
 
         private String model = DEFAULT_MODEL;
 
-        private int maxSteps = 32;
+        private int maxSteps = AgentPlugin.DEFAULT_MAX_STEPS;
 
         private int maxSessions = 512;
 

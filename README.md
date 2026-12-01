@@ -132,7 +132,7 @@ root.registry.use(FileSystemPlugin.INSTANCE, Maps.of(
 // agent：需要一个 LlmClient 实现
 root.registry.use(AgentPlugin.INSTANCE, Maps.of(
         "llm", new OpenAiLlmClient(...),
-        "maxSteps", 8,
+        "maxSteps", 32,
         "system", "你是一个谨慎的助手"), null);
 
 // 工具：每个工具对应一个 fiber，dispose 即下线

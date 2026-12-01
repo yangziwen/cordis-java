@@ -1,5 +1,7 @@
 ---
 home: true
+heroImage: /logo.png
+heroAlt: Cordis-Java
 heroText: Cordis-Java
 tagline: 从 0 构建一个 Agent，从一次模型调用讲到服务化
 actionText: 开始阅读

@@ -145,12 +145,16 @@ if (call.id == null || call.id.isEmpty()) {
 
 ## 7.7 打满轮数：强制收尾
 
-`maxSteps` 是必需的——没有上限时，一个执着的模型可以永远要工具。但"打满"不等于"失败"，处理方式值得说清楚。
+`maxSteps` 是必需的——没有上限时，一个执着的模型可以永远要工具。框架的默认值是 **32 轮**（`AgentPlugin.DEFAULT_MAX_STEPS`），`AgentServer` 的 `--max-steps` 取同一个常量。
+
+这个数字不是随手定的：一次「清单 → 读正文 → 读资源 → 改 → 复读」的完整任务，8 轮往往在第一遍修改前就打满；32 轮足够覆盖这类多段往返，又能在一个模型陷入死循环时及时止损。代价要诚实说出来：极端情况下一次对话就是 33 次模型调用（32 轮 + 1 次强制收尾），token 成本随之上浮。
+
+但"打满"不等于"失败"，处理方式值得说清楚。
 
 错误做法有两个：
 
 ```java
-return new AgentResult("(max steps reached: 8)");   // 伪装成答案
+return new AgentResult("(max steps reached)");      // 伪装成答案
 throw new IllegalStateException("too many steps");  // 丢掉已有成果
 ```
 

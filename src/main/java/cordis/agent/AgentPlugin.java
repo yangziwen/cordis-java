@@ -16,7 +16,7 @@ import cordis.core.Disposable;
  *
  * <ul>
  *   <li>{@code llm}（必填）模型客户端实现；</li>
- *   <li>{@code maxSteps}（默认 8）单次 run 的模型调用轮数上限——无此上限时，
+ *   <li>{@code maxSteps}（默认 {@value #DEFAULT_MAX_STEPS}）单次 run 的模型调用轮数上限——无此上限时，
  *       一个执着的模型可以无限请求工具；</li>
  *   <li>{@code system}（可选）system 指令：传 String 为固定基底，传
  *       {@link SystemProvider} 则每轮求值（动态段，如 skill 清单）；</li>
@@ -31,6 +31,9 @@ import cordis.core.Disposable;
 public class AgentPlugin implements Component {
 
     public static final AgentPlugin INSTANCE = new AgentPlugin();
+
+    /** 单次 run 的默认模型轮数上限：一次完整任务往往需要「清单 → 读正文 → 读资源 → 改 → 复读」 */
+    public static final int DEFAULT_MAX_STEPS = 32;
 
     private AgentPlugin() {
     }
@@ -47,7 +50,7 @@ public class AgentPlugin implements Component {
             throw new IllegalArgumentException("AgentPlugin requires config \"llm\""
                     + " of type LlmClient (got: " + (llm == null ? "null" : llm.getClass()) + ")");
         }
-        int maxSteps = (int) number(config, "maxSteps", 8);
+        int maxSteps = (int) number(config, "maxSteps", DEFAULT_MAX_STEPS);
         SystemProvider system = systemOf(config.get("system"));
         boolean statsEnabled = Boolean.TRUE.equals(config.get("statsEnabled"));
 
