@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -49,7 +50,7 @@ import cordis.core.Service;
  *       写有 maxWriteBytes——先量再动，不是读完再截断；</li>
  *   <li><b>只碰文本</b>：二进制文件（前 8KB 含 NUL）直接拒绝，避免把字节流
  *       当 UTF-8 解码出乱码再写回去；</li>
- *   <li><b>写前审批</b>：write / edit 动手之前先过 {@link ApprovalGate}，
+ *   <li><b>写前审批</b>：write / edit / delete 动手之前先过 {@link ApprovalGate}，
  *       默认拒绝一切；</li>
  *   <li><b>原子写</b>：先写同目录临时文件，再 {@code ATOMIC_MOVE} 换过去
  *       （文件系统不支持原子换时退化为普通 rename）。写到一半被杀，磁盘上
@@ -324,6 +325,47 @@ public class FileSystemService extends Service {
         return new WriteResult("edit", target.toString(), false, bytes.length);
     }
 
+    // ---------- 删除 ----------
+
+    /**
+     * 删除一个文件，或一个<b>空</b>目录。
+     *
+     * <p><b>不做递归</b>：目录里还有东西时 {@link Files#delete} 自己会抛
+     * {@link DirectoryNotEmptyException}，这里把它翻成一句模型读得懂的话。
+     * 递归删除是另一类动作——一个参数写错就清掉整棵子树，不该出现在模型的
+     * 默认工具箱里；真要清空一棵树，让它逐个删并看见每一步的结果。
+     *
+     * <p>与写一样先过 {@link ApprovalGate}（{@code action = delete}），
+     * 所以没开 {@code --allow-write} 时模型删不掉任何东西。工作区根自身
+     * 永远拒绝。
+     */
+    public Promise<WriteResult> delete(final String path) {
+        return ctx.scheduler.offload(() -> deleteSync(path));
+    }
+
+    public WriteResult deleteSync(String path) {
+        assertNotMainLoop("FileSystemService.deleteSync");
+        Path target = scope.resolve(path);
+        if (target.equals(scope.root())) {
+            throw new IllegalArgumentException("refuse to delete the workspace root");
+        }
+        if (!Files.exists(target)) {
+            throw new IllegalArgumentException("no such file: " + path
+                    + "（路径相对工作区根；不确定有哪些文件就先 list_dir）");
+        }
+        long bytes = Files.isDirectory(target) ? -1L : sizeOf(target);
+        approve(new WriteRequest("delete", target, bytes, "remove " + target.getFileName()));
+        try {
+            Files.delete(target);
+        } catch (DirectoryNotEmptyException e) {
+            throw new IllegalStateException("directory is not empty: " + path
+                    + "（不做递归删除；先删掉里面的文件再删目录）");
+        } catch (IOException e) {
+            throw new IllegalStateException("delete failed: " + target, e);
+        }
+        return new WriteResult("delete", target.toString(), false, bytes);
+    }
+
     // ---------- 内部：校验 ----------
 
     private static void requireRegularFile(Path file) {
@@ -373,7 +415,8 @@ public class FileSystemService extends Service {
             throw new IllegalStateException("approval gate failed for " + request.path, e);
         }
         if (!approved) {
-            throw new IllegalStateException("write denied by approval gate: " + request.path);
+            throw new IllegalStateException(request.action + " denied by approval gate: "
+                    + request.path);
         }
     }
 

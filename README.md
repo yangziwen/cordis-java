@@ -516,7 +516,7 @@ SSE 的 `delta.tool_calls` 分片先经 `ToolCallAggregator` 归并为完整 `To
 
 | 工具 | 所属组件 | 需要能力 | 作用 |
 |---|---|---|---|
-| `list_dir` `read_file` `write_file` `edit_file` `grep` | `agent.fs` | `filesystem` | 沙箱内读写、按行读、精确替换、正则搜索 |
+| `list_dir` `read_file` `write_file` `edit_file` `delete_file` `grep` | `agent.fs` | `filesystem` | 沙箱内读写、按行读、精确替换、删除（不递归）、正则搜索 |
 | `http_get` `http_post` | `agent.http` | `http` | 过白名单的 HTTP 调用，重定向逐跳校验 |
 | `browser_open` `browser_snapshot` `browser_click` `browser_type` `browser_press` `browser_wait` `browser_screenshot` `browser_close` | `agent.browser` | `browser` | 打开页面、取快照、按 `ref` 点击/输入/按键、等待、截图、关页 |
 | `use_skill` | `agent.skill` | `skills` | 按名字加载技能正文（清单由 `SystemProvider` 拼进 system） |
@@ -554,7 +554,7 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 | `--bind` | 127.0.0.1 | 绑定地址 |
 | `--root` | `./agent-workspace` | 工作区（文件系统沙箱边界） |
 | `--skills` | `<root>/skills` | 技能目录 |
-| `--allow-write` | 关闭 | 未指定时写操作全部被拒 |
+| `--allow-write` | 关闭 | 未指定时写与删除全部被拒 |
 | `--allow-host <h>` | 无 | HTTP 白名单，可重复指定；`*` 表示全部放行（仅建议本地调试）。未配置时不装配 HTTP 工具 |
 | `--enable-browser` | 关闭 | 装配 8 个 `browser_*` 工具；导航策略复用 `--allow-host` |
 | `--browser-channel` | `chrome` | 使用系统 Chrome；置空则使用 Playwright 自带二进制 |
@@ -718,7 +718,7 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 
 | 关口 | 默认 | 启用方式 |
 |---|---|---|
-| 文件写入 | 拒绝一切 | `--allow-write`，或装配时传 `(ApprovalGate) request -> true` |
+| 文件写入/删除 | 拒绝一切 | `--allow-write`，或装配时传 `(ApprovalGate) request -> true` |
 | 文件读取范围 | 工作区沙箱 | `FileSystemPlugin` 的 `root` |
 | HTTP 出网 | 不装配工具 | `--allow-host` / `HttpTools` 的 `policy` |
 | 浏览器导航 | 不装配工具；装配后仍为 deny-all | `--enable-browser` + `--allow-host` |

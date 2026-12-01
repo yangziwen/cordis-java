@@ -13,12 +13,12 @@ import cordis.core.Disposable;
 import cordis.fs.FileSystemService;
 
 /**
- * 文件系统工具套装：把 {@link FileSystemService} 能力适配成 5 个
- * {@link Tool}（list_dir / read_file / write_file / edit_file / grep），
+ * 文件系统工具套装：把 {@link FileSystemService} 能力适配成 6 个
+ * {@link Tool}（list_dir / read_file / write_file / edit_file / delete_file / grep），
  * 一次性挂进 {@code agent.tools}。
  *
- * <p>为什么不逐个注册（像 demo 里的 ToolComponent）：这五个工具是一个整体
- * ——「模型看得到的工作区视图」，拆开注册只会让装配代码重复五遍。
+ * <p>为什么不逐个注册（像 demo 里的 ToolComponent）：这六个工具是一个整体
+ * ——「模型看得到的工作区视图」，拆开注册只会让装配代码重复六遍。
  * 组件名 {@code agent.fs}；依赖声明（inject）由调用方在 use 时给出：
  *
  * <pre>
@@ -57,10 +57,10 @@ public final class FileSystemTools implements Component {
         List<Disposable> registrations = new ArrayList<>();
         for (Tool tool : Arrays.asList(
                 new ListDirTool(fs), new ReadFileTool(fs), new WriteFileTool(fs),
-                new EditFileTool(fs), new GrepTool(fs))) {
+                new EditFileTool(fs), new DeleteFileTool(fs), new GrepTool(fs))) {
             registrations.add(tools.add(tool));
         }
-        // 卸载 = 五个工具全部从注册表摘掉（热插拔语义与其他 ToolComponent 一致）
+        // 卸载 = 六个工具全部从注册表摘掉（热插拔语义与其他 ToolComponent 一致）
         return () -> {
             for (Disposable registration : registrations) {
                 registration.dispose();

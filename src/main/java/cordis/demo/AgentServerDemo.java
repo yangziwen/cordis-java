@@ -94,7 +94,7 @@ public final class AgentServerDemo {
 
         JsonNode health = call(base + "/health", "GET", null);
         boolean healthOk = "ok".equals(health.path("status").asText())
-                && health.path("tools").size() >= 7        // 5 个 fs + use_skill + sleep
+                && health.path("tools").size() >= 7        // 6 个 fs + use_skill + sleep
                 && health.path("skills").asInt() >= 2
                 && "custom".equals(health.path("write").asText())
                 && "custom(OfflineLlm)".equals(health.path("model").asText());
