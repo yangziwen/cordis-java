@@ -96,10 +96,13 @@ export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1    # 必填（填到 /v1 �
 export CORDIS_JAVA_MODEL=gpt-4o                 # 可选，不设用默认模型
 
 # fat jar 方式（推荐）：一个 jar 同时是两个入口的启动器
-java -jar target/cordis-java-1.0.0-SNAPSHOT.jar server --port 8787 --root ~/agent-ws --allow-write
+# 域名闸门：'*' = 放行全部域名（仅建议本地调试），引号不能省——不加会被 shell 当通配符展开
+java -jar target/cordis-java-1.0.0-SNAPSHOT.jar server --port 8787 --root ~/agent-ws \
+  --allow-host '*'
 
-# 或 classpath 方式
-java -cp "$CP" cordis.app.AgentServer --port 8787 --root ~/agent-ws --allow-write
+# 或 classpath 方式（同时启用 HTTP 与无头浏览器：导航闸门复用 --allow-host）
+java -cp "$CP" cordis.app.AgentServer --port 8787 --root ~/agent-ws \
+  --allow-host '*' --enable-browser
 ```
 
 在另一个终端启动客户端：
