@@ -4,9 +4,9 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>cordis</groupId>
+    <groupId>io.github.yangziwen</groupId>
     <artifactId>cordis-java</artifactId>
-    <version>1.0.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <packaging>jar</packaging>
 
     <name>cordis-java</name>
@@ -88,8 +88,16 @@
     <build>
         <plugins>
             <!--
-                fat jar：mvn package 直接产出可执行 jar（Main-Class = Launcher），
-                java -jar cordis-java-*.jar server|cli 一个入口走两个应用。
+                fat jar：mvn package 产出两个 jar，文件名固定不随版本漂：
+                  target/cordis-java.jar          ← 合并依赖的可执行 jar（Main-Class = Launcher）
+                  target/cordis-java-<version>.jar ← 只含本工程类的普通 jar
+
+                用 outputFile 指定输出路径（而不是让 shade 接管主 artifact）
+                有两个后果，都是刻意选的：
+                - 产物名不包含版本号，文档里写 java -jar cordis-java.jar 一句就够，
+                  升级版本不用回头改命令；
+                - 因为不替换主 artifact，不会再生出 original-cordis-java-<version>.jar
+                  这种中间文件，瘦 jar 保留原本的带版本名字。
 
                 - driver-bundle 必须排除（229MB，Playwright 之所以不用 shade 的原因）：
                   排除后 enable-browser 选项不可用（运行时缺驱动会报错），其余能力
@@ -111,6 +119,8 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
+                            <!-- 可执行 jar 固定叫 cordis-java.jar；瘦 jar 保留 cordis-java-<version>.jar -->
+                            <outputFile>${project.build.directory}/cordis-java.jar</outputFile>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <artifactSet>
                                 <excludes>
@@ -135,6 +145,43 @@
                                     </excludes>
                                 </filter>
                             </filters>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!--
+                把 target/cordis-java.jar 作为 classifier=fat 的附件挂到本工程上。
+
+                为什么需要这一步：shade 用的是 outputFile 模式（产出固定名、不接管主
+                artifact），产出的 jar 不在 Maven 的 artifact 列表里，install / deploy
+                只会传瘦 jar。attach 之后同一个 GAV 下同时有：
+                  cordis-java-1.0.0.jar      ← 主 artifact，瘦 jar（被其他工程依赖）
+                  cordis-java-1.0.0-fat.jar  ← 附件，可直接 java -jar 运行
+                引用方要用胖包时显式写 <classifier>fat</classifier>，不会误把胖包当依赖。
+
+                顺序有讲究：必须声明在 shade 之后。两者都绑在 package 阶段，同阶段内
+                按插件声明顺序执行，attach 时文件要已经存在。
+            -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <id>attach-fat-jar</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>attach-artifact</goal>
+                        </goals>
+                        <configuration>
+                            <artifacts>
+                                <artifact>
+                                    <file>${project.build.directory}/cordis-java.jar</file>
+                                    <type>jar</type>
+                                    <classifier>fat</classifier>
+                                </artifact>
+                            </artifacts>
                         </configuration>
                     </execution>
                 </executions>

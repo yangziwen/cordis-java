@@ -59,7 +59,9 @@ mvn compile
 
 # 打 fat jar（可执行，一个 jar 走 server / cli 两个入口）
 mvn package -DskipTests
-# → target/cordis-java-1.0.0-SNAPSHOT.jar（约 14MB）
+# → target/cordis-java.jar（约 14MB，文件名不含版本，升级不用改命令）
+#   同目录的 cordis-java-<version>.jar 是未合并依赖的瘦 jar，仅供引用，不可直接运行
+#   mvn install / deploy 时胖包以 classifier=fat 上传：cordis-java-<version>-fat.jar
 
 # 生成运行期 classpath（classpath 方式启动时使用）
 mvn dependency:build-classpath -Dmdep.outputFile=target/cp.txt
@@ -97,7 +99,7 @@ export CORDIS_JAVA_MODEL=gpt-4o                 # 可选，不设用默认模型
 
 # fat jar 方式（推荐）：一个 jar 同时是两个入口的启动器
 # 域名闸门：'*' = 放行全部域名（仅建议本地调试），引号不能省——不加会被 shell 当通配符展开
-java -jar target/cordis-java-1.0.0-SNAPSHOT.jar server --port 8787 --root ~/agent-ws \
+java -jar target/cordis-java.jar server --port 8787 --root ~/agent-ws \
   --allow-host '*'
 
 # 或 classpath 方式（同时启用 HTTP 与无头浏览器：导航闸门复用 --allow-host）
@@ -108,7 +110,7 @@ java -cp "$CP" cordis.app.AgentServer --port 8787 --root ~/agent-ws \
 在另一个终端启动客户端：
 
 ```bash 
-java -jar target/cordis-java-1.0.0-SNAPSHOT.jar cli   # 默认使用 SSE，逐轮输出
+java -jar target/cordis-java.jar cli   # 默认使用 SSE，逐轮输出
 # 或 classpath 方式：
 java -cp "$CP" cordis.app.AgentCli
 ```
