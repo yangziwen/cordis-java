@@ -11,12 +11,54 @@
 
     <name>cordis-java</name>
     <description>cordis（TypeScript 依赖注入/插件框架）核心部分的 Java 改写范例</description>
+    <url>https://github.com/yangziwen/cordis-java</url>
+
+    <!--
+        Maven 中央仓库要求 POM 自带 licenses / developers / scm 三项元数据，
+        缺失会在发布校验阶段被拒。
+    -->
+    <licenses>
+        <license>
+            <name>The Apache Software License, Version 2.0</name>
+            <url>http://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <name>yangziwen</name>
+            <email>438226625@qq.com</email>
+            <url>https://yangziwen.github.io</url>
+        </developer>
+    </developers>
+
+    <scm>
+        <url>https://github.com/yangziwen/cordis-java</url>
+        <connection>scm:git:https://github.com/yangziwen/cordis-java.git</connection>
+        <developerConnection>scm:git:git@github.com:yangziwen/cordis-java.git</developerConnection>
+    </scm>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>1.8</maven.compiler.source>
         <maven.compiler.target>1.8</maven.compiler.target>
     </properties>
+
+    <!--
+        SNAPSHOT 直接进中央仓库的快照仓（仅当版本号带 -SNAPSHOT 时生效）。
+
+        正式版这里故意不写 <repository>：上传由 release profile 里的
+        central-publishing-maven-plugin 接管——它把一次构建的全部产物（主 jar、
+        sources、javadoc、fat 附件）打成一个 bundle 交给 Central Publisher Portal，
+        校验通过后再统一发布，不需要在 POM 里维护 staging 地址。
+    -->
+    <distributionManagement>
+        <snapshotRepository>
+            <id>central</id>
+            <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+        </snapshotRepository>
+    </distributionManagement>
 
     <dependencies>
         <!--
@@ -188,4 +230,101 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!--
+            发布专用：mvn -P release deploy -DskipTests
+
+            三个插件缺一不可：
+            - source / javadoc：中央仓库强制要求主 artifact 附带 -sources.jar 与
+              -javadoc.jar，缺任一个都会被校验拒收；
+            - gpg：中央仓库要求每个上传的 jar 都有 .asc 签名（含 fat 附件），
+              签名在 verify 阶段生成，因此本地验证构建时可加 -Dgpg.skip=true 跳过；
+            - central-publishing：把产物上传到 Central Publisher Portal（extensions=true
+              时接替 maven-deploy-plugin 的 deploy 行为），publishingServerId 指向
+              settings.xml 里保存 Central token 的 <server> id。
+
+            这些插件放在 profile 里而不是常规 build：日常 mvn package 不该被
+            javadoc 与签名拖慢，本地也不需要为此准备密钥。
+        -->
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-source-plugin</artifactId>
+                        <version>3.3.1</version>
+                        <executions>
+                            <execution>
+                                <id>attach-sources</id>
+                                <goals>
+                                    <goal>jar-no-fork</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <version>3.3.0</version>
+                        <executions>
+                            <execution>
+                                <id>attach-javadocs</id>
+                                <goals>
+                                    <goal>jar</goal>
+                                </goals>
+                                <configuration>
+                                    <!--
+                                        源码注释是中文，且大量类的说明写在 <p>/<ul> 里；
+                                        doclint 会把这类写法判成错误直接让构建失败，
+                                        发布时统一关掉，只保留真正的语法错误。
+                                    -->
+                                    <doclint>none</doclint>
+                                    <charset>UTF-8</charset>
+                                    <encoding>UTF-8</encoding>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.7</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                                <configuration>
+                                    <!-- 口令走 gpg-agent / MAVEN_GPG_PASSPHRASE，不落盘到 POM -->
+                                    <gpgArguments>
+                                        <arg>--pinentry-mode</arg>
+                                        <arg>loopback</arg>
+                                    </gpgArguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.8.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <!-- 校验通过即自动发布，不必再去 Portal 手工点 publish -->
+                            <autoPublish>true</autoPublish>
+                            <waitUntil>published</waitUntil>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
