@@ -49,14 +49,19 @@ public class ConversationService extends Service {
     }
 
     /**
-     * 在指定会话上发起一轮对话：加载全部历史，交给 agent loop，把本轮
-     * 新增的消息写回存储。
+     * 在指定会话上发起一轮对话：加载历史（问答主干，不含工具过程）→ 交给 agent
+     * loop → 把本轮新增的消息写回存储。
+     *
+     * <p>与 {@code AgentServer} 保持同一语义：读的是 {@link MemoryService#loadQaSync}
+     * 的 {@code qa=1} 视图，只含 user 问题与 assistant 终答。工具调用与结果仍全量落库，
+     * 但不参与下一轮的上下文——否则每条工具结果都会永久留在历史里，几轮就能把
+     * 模型窗口顶满。
      */
     public AgentCall send(final String sessionId, final String input) {
         final AgentCall call = new AgentCall(ctx.scheduler.defer());
         ctx.scheduler.offload(() -> {
             try {
-                List<LlmMessage> history = memory.loadSync(sessionId);
+                List<LlmMessage> history = memory.loadQaSync(sessionId);
                 int before = history.size();
                 AgentResult result = agent.runBlocking(history, input, call);
                 List<LlmMessage> produced =

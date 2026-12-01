@@ -167,7 +167,7 @@ private static List<LlmMessage> repairTail(List<LlmMessage> history) {
 
 ```java
 ctx.scheduler.offload(() -> {
-    List<LlmMessage> history = memory.loadSync(sessionId);       // 读
+    List<LlmMessage> history = memory.loadQaSync(sessionId);     // 读主干（工具过程不回灌）
     int before = history.size();
     AgentResult result = agent.runBlocking(history, input, call); // 跑
     memory.appendAllSync(sessionId, history.subList(before, size)); // 写
