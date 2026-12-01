@@ -43,15 +43,27 @@
   .sessions { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
   .empty { padding: 12px 6px; font-size: 12px; color: var(--dim); }
   .session {
-    display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; overflow: hidden;
-    margin-bottom: 4px; padding: 7px 9px; text-align: left;
+    display: flex; align-items: center; gap: 2px; width: 100%; min-width: 0;
+    margin-bottom: 4px; padding: 3px 3px 3px 9px;
     border: 1px solid transparent; border-radius: 8px;
   }
-  .session:hover { border-color: var(--line); color: var(--fg); background: var(--bg); }
+  .session:hover { border-color: var(--line); background: var(--bg); }
   .session.on { background: var(--accent-weak); border-color: var(--accent); }
-  .session.on:hover { color: var(--fg); }
+  .s-main {
+    display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0;
+    padding: 4px 0; text-align: left; border: none; background: none;
+  }
+  .s-main:hover:not(:disabled) { border: none; color: var(--fg); }
   .s-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .s-meta { font-size: 11px; color: var(--dim); }
+  /* 删除按钮：平时隐形，悬停或键盘聚焦时才现形，列表不拥挤 */
+  .s-del {
+    flex: 0 0 auto; width: 22px; height: 22px; padding: 0; font-size: 15px; line-height: 1;
+    border: none; background: none; color: var(--dim); border-radius: 6px; opacity: 0;
+  }
+  .session:hover .s-del, .s-del:focus { opacity: 1; }
+  .s-del:hover:not(:disabled) { color: var(--errfg); background: var(--err); border: none; }
+  @media (hover: none) { .s-del { opacity: 1; } }
   .side-foot { padding: 10px 12px; border-top: 1px solid var(--line); display: flex; gap: 6px; }
   #session {
     flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px;
@@ -75,6 +87,7 @@
   .bot .bubble.err { border-color: var(--errfg); background: var(--err); color: var(--errfg); }
   .steps { font-size: 12px; color: var(--dim); }
   .steps:not(:empty) { margin-bottom: 8px; }
+  .steps .stat { padding-left: 12px; margin: 2px 0 6px; font-size: 11px; opacity: .8; }
   details.tool { margin: 4px 0; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--tool); }
   details.tool summary { cursor: pointer; }
   details.tool pre { margin: 6px 0 2px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
@@ -180,6 +193,7 @@
     turn.steps = steps;
     turn.answer = answer;
     turn.pending = [];
+    turn.peak = 0;
     return turn;
   }
 
@@ -208,8 +222,11 @@
   function finishTurn(turn, ev) {
     turn.answer.classList.remove('cursor');
     turn.answer.textContent = ev.answer || '（模型没有给出文字）';
-    turn.bubble.appendChild(el('div', 'foot', '停止原因 ' + ev.stopReason + ' · ' + ev.steps + ' 轮 · '
-      + ev.toolCalls + ' 次工具 · ' + ev.elapsedMs + 'ms'));
+    var foot = '停止原因 ' + ev.stopReason + ' · ' + ev.steps + ' 轮 · '
+      + ev.toolCalls + ' 次工具 · ' + ev.elapsedMs + 'ms';
+    // 只有 --debug 才会有 stats 帧；没开就少这一截
+    if (turn.peak > 0) foot += ' · 单次请求峰值 ' + num(turn.peak) + ' 字符';
+    turn.bubble.appendChild(el('div', 'foot', foot));
     scrollDown();
   }
 
@@ -220,10 +237,31 @@
     scrollDown();
   }
 
+  // 千分位；stats 帧里的数字动辄上万，裸数字读不出量级
+  function num(n) {
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  // --debug 才有的 stats 帧：这一轮请求发给模型的各段字数。system 每轮重发，
+  // tool 是本轮工具结果的堆积，user+assistant 才是跨轮的记忆主干
+  function addStats(turn, ev) {
+    var total = (ev.systemChars || 0) + (ev.historyChars || 0);
+    if (total > turn.peak) turn.peak = total;
+    var text = '↳ 请求 ' + num(ev.historyChars || 0) + ' 字符历史 + system '
+      + num(ev.systemChars || 0) + '：user ' + num(ev.userChars || 0)
+      + ' · assistant ' + num(ev.assistantChars || 0)
+      + ' · tool ' + num(ev.toolChars || 0)
+      + ' · ' + (ev.messages || 0) + ' 条';
+    turn.steps.appendChild(el('div', 'stat', text));
+    scrollDown();
+  }
+
   function handleEvent(turn, ev) {
     if (ev.type === 'step') {
       turn.steps.appendChild(el('div', null, '第 ' + ev.index + ' 轮 · ' + ev.tools + ' 个工具'));
       scrollDown();
+    } else if (ev.type === 'stats') {
+      addStats(turn, ev);
     } else if (ev.type === 'tool_start') {
       startTool(turn, ev);
     } else if (ev.type === 'tool') {
@@ -313,15 +351,28 @@
       return;
     }
     sessionList.forEach(function (item) {
-      var row = el('button', 'session' + (item.id === session ? ' on' : ''));
-      row.type = 'button';
+      var row = el('div', 'session' + (item.id === session ? ' on' : ''));
       row.title = (item.title || item.id) + '\n' + item.id;
-      row.appendChild(el('span', 's-title', item.title || item.id));
-      row.appendChild(el('span', 's-meta',
+
+      var main = el('button', 's-main');
+      main.type = 'button';
+      main.appendChild(el('span', 's-title', item.title || item.id));
+      main.appendChild(el('span', 's-meta',
         (item.messages ? item.messages + ' 条 · ' : '') + ago(item.updatedAt)));
-      row.addEventListener('click', function () {
+      main.addEventListener('click', function () {
         switchTo(item.id);
       });
+      row.appendChild(main);
+
+      var del = el('button', 's-del', '×');
+      del.type = 'button';
+      del.title = '删除该会话的历史';
+      del.addEventListener('click', function (e) {
+        e.stopPropagation();
+        deleteSession(item.id);
+      });
+      row.appendChild(del);
+
       sideBox.appendChild(row);
     });
   }
@@ -335,23 +386,68 @@
     });
   }
 
+  // 只换会话状态（id、输入框、localStorage、高亮），不动日志
+  function applySession(id) {
+    session = id;
+    sessionBox.value = id;
+    localStorage.setItem(KEY, id);
+    renderSessions();
+  }
+
+  function genId() {
+    return 'web-' + Math.random().toString(36).slice(2, 8);
+  }
+
   // 切会话：换 id、清屏、回放该会话的问答主干
   function switchTo(id) {
     if (busy || !id || id === session) {
       renderSessions();
       return;
     }
-    session = id;
-    sessionBox.value = id;
-    localStorage.setItem(KEY, id);
+    applySession(id);
     logBox.innerHTML = '';
-    renderSessions();
     loadHistory();
   }
 
   function newSession() {
-    switchTo('web-' + Math.random().toString(36).slice(2, 8));
+    applySession(genId());
+    logBox.innerHTML = '';
     input.focus();
+  }
+
+  function note(text) {
+    addTurn('系统', 'bot').bubble.textContent = text;
+  }
+
+  // /reset 同时清库内记录与内存缓存；返回 promise 供两种入口复用
+  function resetSession(id) {
+    return fetch('/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: id })
+    }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    });
+  }
+
+  // 列表里的 ×：删除该会话；如果删的正是当前会话，顺手换一个新的
+  function deleteSession(id) {
+    if (busy || !window.confirm('删除会话「' + id + '」的全部历史？不可撤销。')) return;
+    resetSession(id).then(function () {
+      sessionList = sessionList.filter(function (item) {
+        return item.id !== id;
+      });
+      if (id === session) {
+        logBox.innerHTML = '';
+        applySession(genId());
+      } else {
+        renderSessions();
+      }
+      note('已删除会话 ' + id + '。');
+    }).catch(function (e) {
+      note('删除失败：' + (e.message || e));
+    });
   }
 
   // 同一个 session 在终端里聊过，打开页面时先回放问答主干
@@ -407,14 +503,12 @@
 
   resetBtn.addEventListener('click', function () {
     if (busy || !window.confirm('删除会话 ' + session + ' 的历史？')) return;
-    fetch('/reset', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session: session })
-    }).then(function () {
+    resetSession(session).then(function () {
       logBox.innerHTML = '';
-      addTurn('系统', 'bot').bubble.textContent = '已清空会话 ' + session + '。';
+      note('已清空会话 ' + session + '，可以继续在这里提问。');
       loadSessions();
+    }).catch(function (e) {
+      note('清空失败：' + (e.message || e));
     });
   });
 

@@ -590,7 +590,7 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 | POST | `/history` | `{"session":"..."}` → `{"session","count","messages":[{"role","content"}]}` 回放问答主干（qa=1，工具过程不返回） |
 | GET | `/sessions` | → `{"count","sessions":[{"id","title","createdAt","updatedAt","messages"}]}` 会话列表，最近活跃在前；`title` 取首条用户消息（压成一行、超 40 字截断） |
 
-SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`tool_start`、`tool`（工具结果）、`final`、`error`。
+SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（仅 `--debug`，每次模型调用前的历史文本量）、`tool_start`、`tool`（工具结果）、`final`、`error`。
 
 ### 并发模型
 
@@ -626,8 +626,13 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
   代价是列表查询多做一次索引命中。列表在每轮对话结束（收到 `final`）和重置后自动刷新。
 - **右栏**是对话本身：头部摘要（模型与工具数）、对话流、输入框。工具调用折叠在 `<details>` 里，
   默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
+- **字数观测**只有服务端开了 `--debug` 才出现：每次模型调用前的一行 `↳ 请求 1,234 字符历史 + system 320：
+  user 18 · assistant 900 · tool 133 · 4 条`，页脚额外给出「单次请求峰值」。没开 `--debug` 时服务端不发
+  `stats` 帧，这些行连同峰值自然消失——页面不额外做开关，跟着服务端走。
 
-顶部「＋ 新会话」生成一个新的 `web-xxxxxx` id 并清屏；点列表里的任一会话切换过去，「重置」删除当前会话。
+顶部「＋ 新会话」生成一个新的 `web-xxxxxx` id 并清屏；点列表里的任一会话切换过去；每项右侧的 `×`
+（悬停或键盘聚焦时出现，触屏下常显）删掉该会话的全部历史，删的若是当前会话会自动换成一个新 id；
+底部的「重置」等价于删除当前会话但保留 id。两者都走 `POST /reset`，确认框在前端拦一道。
 会话 id 存 `localStorage`（`cordis.session`），与命令行共用同一个 id 时打开页面会自动回放问答主干。
 窄屏（≤720px）左栏退化成可横向滚动的条，不占高度。
 

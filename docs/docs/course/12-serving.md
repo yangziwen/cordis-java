@@ -71,6 +71,8 @@ sequenceDiagram
 | `final` | 终答 | 结束，带 `stopReason` 与 `steps` |
 | `error` | 异常 | 展示错误 |
 
+服务端开 `--debug` 时多一种 `stats` 帧（每次模型调用前），字段是 `systemChars` / `historyChars`（user + assistant + tool 之和）/ 三个分桶 / `messages`。它是**观测**而非流程，字段随实现变化，所以按"可选帧"处理：客户端不认识就丢掉。网页控制台把它渲染成 `↳ 请求 1,234 字符历史 + system 320：user 18 · assistant 900 · tool 133 · 4 条`，正好能看出跨轮记忆与工具结果的增长。
+
 `tool_start` 和 `tool` 分开，是因为它们的时间差可能很长（浏览器渲染好几秒）。没有 `tool_start`，用户会以为卡住了。
 
 `step` 帧带**当前工具快照**，这让前端可以显示"这个 agent 现在能做什么"——热插拔的效果对用户可见。
