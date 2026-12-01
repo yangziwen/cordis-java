@@ -1,4 +1,8 @@
-# cordis-java
+<div align="center">
+    <img src="https://yangziwen.github.io/cordis-java/logo.png" alt="描述" width="250" style="margin: 0 auto">
+</div>
+
+# Cordis-Java
 
 [Cordis](https://github.com/cordiverse/cordis) 架构的Java实现，并在此基础上构建一套可运行的 agent 基础设施：文件系统、SQLite、HTTP、SSE、Skill、无头浏览器、模型工具调用循环，以及可直接启动服务的 `AgentServer`。
 
