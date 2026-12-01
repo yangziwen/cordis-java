@@ -78,7 +78,36 @@ CP="target/classes:$(cat target/cp.txt)"
 
 > Playwright 引入 **218MB** 的 `driver-bundle` jar（229 MB 十进制），首次依赖解析耗时明显增加；该依赖仅服务于 `cordis.browser`，内核不参与。
 
-> fat jar 有意排除了 driver-bundle：`java -jar` 启动的服务里 `--enable-browser` 不可用（其余能力自包含）；需要浏览器时用 `$CP` classpath 方式启动。
+> fat jar 有意排除了 driver-bundle：包里只有 Playwright 的 JS 驱动、没有 node，`java -jar … --enable-browser` 会报 `Failed to create driver`。补上 node 见下一节，或用 `$CP` classpath 方式启动。
+
+### 让 fat jar 用上浏览器
+
+缺的只是 node（218MB 的 driver-bundle 在打包时被排除，包内仅剩 3.2MB 的 JS 驱动）。补齐后，完整命令就一句——把驱动用的 node 指给 JVM：
+
+```bash
+PLAYWRIGHT_NODEJS_PATH=/path/to/node java -jar target/cordis-java.jar server \
+  --port 8787 --root ~/agent-ws --allow-host '*' --enable-browser
+```
+
+两步都有现成脚本，不用记路径也不用装 Playwright：
+
+```bash
+./scripts/install-browser-deps.sh --dist target   # 补 node：有系统 node 就复用，没有则从 driver-bundle 里取当前平台那一个
+target/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*' --enable-browser
+```
+
+`install-browser-deps.sh` 按最小代价二选一：系统已有 node（≥18）就复用，零下载；没有则下载 driver-bundle，只取出当前平台那一个 node 落到 `target/lib/node`（macOS arm64 实测 141MB，耗时约 1.5 分钟），下载的 jar 用完即删。浏览器本体不下载——默认 `channel=chrome` 用系统 Chrome，没装 Chrome 就加 `--browser-channel ""` 改下 chromium（约 300MB）。
+
+`run-agent.sh` 是通用启动包装：install 时拷到 jar 旁边，也可直接用 `scripts/` 里那份。运行时它按 `PLAYWRIGHT_NODEJS_PATH` → `lib/node` → 系统 node（PATH / Homebrew / nvm）→ `lib/driver-bundle-*.jar`（退化成 classpath）的顺序挑一个，都没有就报错并提示装依赖；加 `CORDIS_VERBOSE=1` 会打印最终选了哪个 node。支持 `CORDIS_JAR` 指 jar、`JAVA_OPTS` 传 JVM 参数，其余参数原样转给 jar。
+
+实测四种情形，差别只在驱动启动耗时：
+
+| 情形 | driver 启动 |
+|---|---|
+| `lib/node`（从 bundle 提取，26.x） | 406ms |
+| 系统 node（24.x） | 414ms |
+| 只剩 `lib/driver-bundle-*.jar`（classpath 退路） | 9.3s（每次解压 218MB） |
+| 什么都没有 | 报错退出（exit=1），提示先跑 install 脚本 |
 
 ---
 
