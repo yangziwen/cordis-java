@@ -6,13 +6,13 @@
 
 [Cordis](https://github.com/cordiverse/cordis) 架构的Java实现，并在此基础上构建一套可运行的 agent 基础设施：文件系统、SQLite、HTTP、SSE、Skill、无头浏览器、模型工具调用循环，以及可直接启动服务的 `AgentServer`。
 
-📘 **教程：[从 0 构建一个 Agent](course/README.md)** —— 13 章内容，从一次模型调用讲到服务化，每章聚焦一个方面（循环 / 工具 / 记忆 / 预算 / 权限），原理配示意图、代码只作锚点。
+📘 **教程：[从 0 构建一个 Agent](https://yangziwen.github.io/cordis-java/course/)** —— 13 章内容，从一次模型调用讲到服务化，每章聚焦一个方面（循环 / 工具 / 记忆 / 预算 / 权限），原理配示意图、代码只作锚点。
 
 ---
 
 ## 目录
 
-- [教程：从 0 构建一个 Agent](course/README.md)
+- [教程：从 0 构建一个 Agent](https://yangziwen.github.io/cordis-java/course/)
 - [特性一览](#特性一览)
 - [环境与构建](#环境与构建)
 - [快速开始](#快速开始)
@@ -58,171 +58,65 @@
 - **Maven 3.6+**
 
 ```bash
-# 编译
-mvn compile
-
-# 打 fat jar（可执行，一个 jar 走 server / cli 两个入口）
 mvn package -DskipTests
-# → target/cordis-java.jar（约 14MB，文件名不含版本，升级不用改命令）
+# → target/cordis-java.jar（约 14MB，可执行；文件名不含版本，升级不用改命令）
 #   同目录的 cordis-java-<version>.jar 是未合并依赖的瘦 jar，仅供引用，不可直接运行
 #   mvn install / deploy 时胖包以 classifier=fat 上传：cordis-java-<version>-fat.jar
-
-# 生成运行期 classpath（classpath 方式启动时使用）
-mvn dependency:build-classpath -Dmdep.outputFile=target/cp.txt
-
-# 统一引用方式：
-CP="target/classes:$(cat target/cp.txt)"
 ```
+
+后文的启动命令一律基于这个`target/cordis-java.jar`。
 
 > 依赖已存在于本地仓库时，可追加 `-o` 使用离线解析以缩短构建时间；首次拉取（尤其 218MB 的 Playwright 驱动）需要联网。
 
 > Playwright 引入 **218MB** 的 `driver-bundle` jar（229 MB 十进制），首次依赖解析耗时明显增加；该依赖仅服务于 `cordis.browser`，内核不参与。
 
-> fat jar 有意排除了 driver-bundle：包里只有 Playwright 的 JS 驱动、没有 node，`java -jar … --enable-browser` 会报 `Failed to create driver`。补上 node 见下一节，或用 `$CP` classpath 方式启动。
-
-### 让 fat jar 用上浏览器
-
-缺的只是 node（218MB 的 driver-bundle 在打包时被排除，包内仅剩 3.2MB 的 JS 驱动）。补齐后，完整命令就一句——把驱动用的 node 指给 JVM：
-
-```bash
-PLAYWRIGHT_NODEJS_PATH=/path/to/node java -jar target/cordis-java.jar server \
-  --port 8787 --root ~/agent-ws --allow-host '*' --enable-browser
-```
-
-两步都有现成脚本，不用记路径也不用装 Playwright：
-
-```bash
-./scripts/install-browser-deps.sh --dist target   # 补 node：有系统 node 就复用，没有则从 driver-bundle 里取当前平台那一个
-target/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*' --enable-browser
-```
-
-`install-browser-deps.sh` 按最小代价二选一：系统已有 node（≥18）就复用，零下载；没有则下载 driver-bundle，只取出当前平台那一个 node 落到 `target/lib/node`（macOS arm64 实测 141MB，耗时约 1.5 分钟），下载的 jar 用完即删。浏览器本体不下载——默认 `channel=chrome` 用系统 Chrome，没装 Chrome 就加 `--browser-channel ""` 改下 chromium（约 300MB）。
-
-`run-agent.sh` 是通用启动包装：install 时拷到 jar 旁边，也可直接用 `scripts/` 里那份。运行时它按 `PLAYWRIGHT_NODEJS_PATH` → `lib/node` → 系统 node（PATH / Homebrew / nvm）→ `lib/driver-bundle-*.jar`（退化成 classpath）的顺序挑一个，都没有就报错并提示装依赖；加 `CORDIS_VERBOSE=1` 会打印最终选了哪个 node。支持 `CORDIS_JAR` 指 jar、`JAVA_OPTS` 传 JVM 参数，其余参数原样转给 jar（配置项也可写进 `cordis.config`，见下一节）。
-
-实测四种情形，差别只在驱动启动耗时：
-
-| 情形 | driver 启动 |
-|---|---|
-| `lib/node`（从 bundle 提取，26.x） | 406ms |
-| 系统 node（24.x） | 414ms |
-| 只剩 `lib/driver-bundle-*.jar`（classpath 退路） | 9.3s（每次解压 218MB） |
-| 什么都没有 | 报错退出（exit=1），提示先跑 install 脚本 |
-
-### 把参数放进 cordis.config
-
-启动参数不必每次都敲在命令行上，`run-agent.sh` 会先读配置文件（先找脚本同目录，再找当前目录）：
-
-```bash
-# cordis.config —— 键名就是命令行参数去掉 -- 的部分，# 开头整行注释
-port = 8787
-bind = 127.0.0.1
-root = ~/agent-ws                # root / skills 会展开开头的 ~
-model = glm-5.3
-base-url = http://127.0.0.1:8900/v1
-allow-host = *.corp.com, api.example.com   # 逗号分隔，也可分多行写
-enable-browser = true
-browser-channel = chrome
-allow-write = true
-debug = false
-```
-
-```bash
-./scripts/run-agent.sh server                      # 全部按文件来
-./scripts/run-agent.sh server --port 9000          # 命令行覆盖文件里的 port
-./scripts/run-agent.sh server --config /tmp/x.cfg  # 或用环境变量 CORDIS_CONFIG
-./scripts/run-agent.sh server --no-config          # 临时忽略配置文件
-```
-
-优先级从高到低：**命令行 → cordis.config → 环境变量 → 程序默认值**。实现上只是把文件里的配置
-翻译成参数排在命令行参数之前，所以语义完全由 `AgentServer` 的解析器决定，脚本不复制一份默认值。
-
-三个边界行为：
-
-1. **只有 `server` 子命令读配置**。`cli` 的选项集不同（`--session` / `--resume` 等），注入会直接报 unknown option。
-2. **布尔项只能靠文件关掉**。`--enable-browser` 这类开关在解析器里是「出现即置 true」，命令行无法取消文件里的 `true`；要关就改文件或加 `--no-config`。
-3. **`--allow-host` 是累加的**。文件里的主机列表与命令行给的会合并，不是覆盖——这是解析器的多值语义，不是脚本的取舍。
+> fat jar 有意排除了 driver-bundle：包里只有 Playwright 的 JS 驱动、没有 node，直接 `--enable-browser` 会报 `Failed to create driver`。补 node 只需跑一次脚本，见「快速开始」。
 
 ---
 
 ## 快速开始
 
-### 1. 运行最小生命周期示例
+两步：起服务，起客户端。两者都走 `run-agent.sh` —— 它挑好 node 再把参数原样转给 jar，不用手写 classpath。仓库里直接用 `./scripts/` 那份，它自己会找到 `target/cordis-java.jar`。
 
-```bash
-java -cp "$CP" cordis.demo.LifecycleDemo
-```
-
-示例覆盖：根上下文；慢初始化插件通过 `applyAsync` offload；fiber 停留在 `LOADING` 期间主循环仍可挂载其他插件；`Promise.all` 等待全部就绪；卸载时 effect 逆序回收。
-
-### 2. 启动可对话的 agent 服务
+### 1. 启动 agent 服务
 
 凭证仅从环境变量读取（OpenAI 兼容；换成 vLLM / Ollama / DeepSeek 等兼容端点时只改 base 地址）：
 
 ```bash
-export CORDIS_JAVA_APP_ID=<你的 OpenAI API Key>   # 必填（作为 Bearer Token 发送）
-export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1    # 必填（填到 /v1 这一级即可）
-export CORDIS_JAVA_MODEL=gpt-4o                 # 可选，不设用默认模型
-
-# fat jar 方式（推荐）：一个 jar 同时是两个入口的启动器
-# 域名闸门：'*' = 放行全部域名（仅建议本地调试），引号不能省——不加会被 shell 当通配符展开
-java -jar target/cordis-java.jar server --port 8787 --root ~/agent-ws \
-  --allow-host '*'
-
-# 或 classpath 方式（同时启用 HTTP 与无头浏览器：导航闸门复用 --allow-host）
-java -cp "$CP" cordis.app.AgentServer --port 8787 --root ~/agent-ws \
-  --allow-host '*' --enable-browser
+export CORDIS_JAVA_APP_ID=<你的 OpenAI API Key>              # 必填（作为 Bearer Token 发送）
+export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1   # 必填（填到 /v1 这一级即可）
+export CORDIS_JAVA_MODEL=gpt-4o                         # 可选，不设用默认模型
 ```
 
-在另一个终端启动客户端：
-
-```bash 
-java -jar target/cordis-java.jar cli   # 默认使用 SSE，逐轮输出
-# 或 classpath 方式：
-java -cp "$CP" cordis.app.AgentCli
-```
-
-也可以直接用浏览器：服务起来后打开 `http://127.0.0.1:8787/`，就是同一个 agent 的网页控制台
-（页面由服务自身提供，无前端构建、无 CORS；详见「网页控制台」一节）。
-
-也可直接使用 curl：
+补一次浏览器运行期依赖（有系统 node 就复用，没有则从 driver-bundle 抽出当前平台那一个；不启用浏览器可跳过）。它顺手把 `run-agent.sh` 也拷一份到 jar 旁边——那是给「只带一个 jar + 一个脚本出去」的发布场景；仓库里不用拷，直接用 `./scripts/` 那份。`mvn clean` 会把 `target/lib` 一并清掉，需要重跑一次这个脚本。
 
 ```bash
-curl -s -X POST http://127.0.0.1:8787/chat \
-  -H 'Content-Type: application/json' \
-  -d '{"message":"看一下工作区有哪些文件"}' | python3 -m json.tool
+./scripts/install-browser-deps.sh --dist target
 ```
 
-### 3. 在自有代码中装配
+启动：
 
-```java
-Context root = Context.root();   // 内置 Scheduler：cordis-main-loop + cordis-worker
+```bash
+./scripts/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*'
 
-// 能力：SQLite + 文件系统（写操作默认拒绝，须显式提供 ApprovalGate）
-root.registry.use(SqlitePlugin.INSTANCE, Maps.of("url", "jdbc:sqlite::memory:"), null);
-root.registry.use(FileSystemPlugin.INSTANCE, Maps.of(
-        "root", "/tmp/agent-ws",
-        "approval", (ApprovalGate) request -> true), null);   // 生产环境应替换为真实审批实现
-
-// agent：需要一个 LlmClient 实现
-root.registry.use(AgentPlugin.INSTANCE, Maps.of(
-        "llm", new OpenAiLlmClient(...),
-        "maxSteps", 32,
-        "system", "你是一个谨慎的助手"), null);
-
-// 工具：每个工具对应一个 fiber，dispose 即下线
-root.registry.use(FileSystemTools.INSTANCE, Maps.of(),
-        Maps.of("filesystem", true, "agent.tools", true));
-root.registry.use(new ToolComponent(new MyTool()), Maps.of(),
-        Maps.of("agent.tools", true));                        // 自定义工具采用相同方式
-
-// 全部就绪后直接运行 loop
-AgentService agent = root.get("agent");
-AgentResult result = agent.run(Collections.emptyList(), "读一下 README.md").completion().join();
+# 同时启用无头浏览器：导航闸门复用 --allow-host
+./scripts/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*' --enable-browser
 ```
 
-> `cordis.agent.fs` 中的具体工具类（`ReadFileTool` 等）为包私有，统一由
-> `FileSystemTools` 注册；新增自定义工具时，实现 `Tool` 并由 `ToolComponent` 包装。
+- `--allow-host '*'` 放行全部域名，仅建议本地调试；**引号不能省**——不加会被 shell 当通配符展开。只访问固定域名时写成 `--allow-host '*.corp.com'`，可重复指定。
+- 默认**只读**：写与删除全被拒，需要时加 `--allow-write`。
+- `run-agent.sh` 找 jar 的顺序是 `CORDIS_JAR` → 脚本同目录 → 仓库布局的 `../target/cordis-java.jar`，所以 `./scripts/run-agent.sh` 与 `target/run-agent.sh` 在仓库里都能直接用；`JAVA_OPTS` 传 JVM 参数、`CORDIS_VERBOSE=1` 打印最终选中的 node。参数不想每次敲就写进 `cordis.config`，见[应用：AgentServer / AgentCli](#应用agentserver--agentcli)。
+- 没装 Chrome 就加 `--browser-channel ""`，改用 Playwright 自带的 chromium（首次约 300MB 下载）；默认 `channel=chrome` 用系统 Chrome，省掉整套下载。
+
+### 2. 启动客户端
+
+```bash
+./scripts/run-agent.sh cli        # 默认读 SSE 逐轮输出；选项见「AgentCli」
+```
+
+客户端也可以不启动——服务起来后直接用浏览器打开 `http://127.0.0.1:8787/`，就是同一个 agent 的网页控制台
+（页面由服务自身提供，无前端构建、无 CORS；详见「网页控制台」）。
+<img width="2728" height="1796" alt="image" src="https://github.com/user-attachments/assets/9a6cb5f9-9571-4a9c-a559-6f48878aab65" />
 
 ---
 
@@ -454,6 +348,15 @@ browser.closeSync(snap.pageId);
 | 懒启动 + 插件异步预热 | 首次 `create` 8.9s + `launch` 3.7~4.3s，预热后首次工具调用无需等待 |
 | `channel=chrome` + 自动注入 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` | 使用系统 Chrome，可省去整套 chromium + headless_shell 的 583MB 下载（实测）；未安装 Chrome 时显式报错，而非隐式下载 |
 
+运行期 node 的来源由 `run-agent.sh` 按 `PLAYWRIGHT_NODEJS_PATH` → `lib/node` → 系统 node（PATH / Homebrew / nvm）→ `lib/driver-bundle-*.jar`（退化成 classpath）依次挑选，都没有就报错并提示先跑 install 脚本。实测四种情形，差别只在 driver 启动耗时：
+
+| 情形 | driver 启动 |
+|---|---|
+| `lib/node`（从 bundle 提取，26.x） | 406ms |
+| 系统 node（24.x） | 414ms |
+| 只剩 `lib/driver-bundle-*.jar`（classpath 退路） | 9.3s（每次解压 218MB） |
+| 什么都没有 | 报错退出（exit=1），提示先跑 install 脚本 |
+
 ---
 
 ## Agent 层
@@ -545,8 +448,11 @@ root.registry.use(SkillTools.INSTANCE, Maps.of(),
 ```bash
 export CORDIS_JAVA_APP_ID=<你的 OpenAI API Key>
 export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1
-java -cp "$CP" cordis.app.AgentServer [选项]
+./scripts/run-agent.sh server [选项]        # 等价于 java -jar target/cordis-java.jar server [选项]
 ```
+
+脚本只做两件事：挑一个 node 给 Playwright 驱动，然后把剩下的参数原样交给 jar。参数语义全在
+`AgentServer` 的解析器里，脚本不复制一份默认值。
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
@@ -562,6 +468,40 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 | `--max-steps` | 32 | 单次对话的模型轮数上限；打满后**强制收尾**——不带工具清单再问一次出总结，`stopReason` 仍为 `MAX_STEPS` |
 | `--debug` | 关闭 | 观测模式：SSE 推 `stats` 帧（每次模型调用的历史文本量，按 system/user/assistant/tool 分桶，字符口径），`final` 帧与一次性 JSON 附 `requestCharsByStep`（逐次增长曲线）与 `finalRequestChars`（末次请求 = 历史 + system） |
 | `--max-sessions` `--model` `--base-url` | — | 见 `--help` |
+
+### 把参数放进 cordis.config
+
+启动参数不必每次都敲在命令行上，`run-agent.sh` 会先读配置文件（先找脚本同目录，再找当前目录）：
+
+```bash
+# cordis.config —— 键名就是命令行参数去掉 -- 的部分，# 开头整行注释
+port = 8787
+bind = 127.0.0.1
+root = ~/agent-ws                # root / skills 会展开开头的 ~
+model = glm-5.3
+base-url = http://127.0.0.1:8900/v1
+allow-host = *.corp.com, api.example.com   # 逗号分隔，也可分多行写
+enable-browser = true
+browser-channel = chrome
+allow-write = true
+debug = false
+```
+
+```bash
+./scripts/run-agent.sh server                      # 全部按文件来
+./scripts/run-agent.sh server --port 9000          # 命令行覆盖文件里的 port
+./scripts/run-agent.sh server --config /tmp/x.cfg  # 或用环境变量 CORDIS_CONFIG
+./scripts/run-agent.sh server --no-config          # 临时忽略配置文件
+```
+
+优先级从高到低：**命令行 → cordis.config → 环境变量 → 程序默认值**。实现上只是把文件里的配置
+翻译成参数排在命令行参数之前，所以语义完全由 `AgentServer` 的解析器决定，脚本不复制一份默认值。
+
+三个边界行为：
+
+1. **只有 `server` 子命令读配置**。`cli` 的选项集不同（`--session` / `--resume` 等），注入会直接报 unknown option。
+2. **布尔项只能靠文件关掉**。`--enable-browser` 这类开关在解析器里是「出现即置 true」，命令行无法取消文件里的 `true`；要关就改文件或加 `--no-config`。
+3. **`--allow-host` 是累加的**。文件里的主机列表与命令行给的会合并，不是覆盖——这是解析器的多值语义，不是脚本的取舍。
 
 ### 会话记忆（SQLite 持久化）
 
@@ -609,7 +549,7 @@ SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（
 ### AgentCli
 
 ```bash
-java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
+./scripts/run-agent.sh cli [url] [--no-stream] [--session id] [--resume]
 ```
 
 默认读取 SSE 并逐帧输出；`--no-stream` 回退为一次性 JSON；`--session` 显式指定会话；
@@ -669,8 +609,40 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 会话 id 存 `localStorage`（`cordis.session`），与命令行共用同一个 id 时打开页面会自动回放问答主干。
 窄屏（≤960px）文件树收成右侧抽屉，由头部「文件」按钮唤起、抽屉内 `×` 收起；≤720px 左栏退化成可横向滚动的条，不占高度。
 
-已知取舍：页面不做 Markdown 渲染（纯 `textContent`，避免引入解析器与 XSS 面）；模型输出若含
-`**粗体**` 会原样显示。需要富文本时可以换成流式 Markdown 库，但那已不属于「最小网页外壳」的范围。
+已知取舍：终答渲染 markdown，但不做语法高亮——多一份静态资源只为代码块的颜色，不值；工具结果与用户消息仍是纯文本，那是排查时的原文。
+
+### 在自有代码中装配
+
+不起 `AgentServer`、直接把框架当库用时的最小装配：
+
+```java
+Context root = Context.root();   // 内置 Scheduler：cordis-main-loop + cordis-worker
+
+// 能力：SQLite + 文件系统（写操作默认拒绝，须显式提供 ApprovalGate）
+root.registry.use(SqlitePlugin.INSTANCE, Maps.of("url", "jdbc:sqlite::memory:"), null);
+root.registry.use(FileSystemPlugin.INSTANCE, Maps.of(
+        "root", "/tmp/agent-ws",
+        "approval", (ApprovalGate) request -> true), null);   // 生产环境应替换为真实审批实现
+
+// agent：需要一个 LlmClient 实现
+root.registry.use(AgentPlugin.INSTANCE, Maps.of(
+        "llm", new OpenAiLlmClient(...),
+        "maxSteps", 32,
+        "system", "你是一个谨慎的助手"), null);
+
+// 工具：每个工具对应一个 fiber，dispose 即下线
+root.registry.use(FileSystemTools.INSTANCE, Maps.of(),
+        Maps.of("filesystem", true, "agent.tools", true));
+root.registry.use(new ToolComponent(new MyTool()), Maps.of(),
+        Maps.of("agent.tools", true));                        // 自定义工具采用相同方式
+
+// 全部就绪后直接运行 loop
+AgentService agent = root.get("agent");
+AgentResult result = agent.run(Collections.emptyList(), "读一下 README.md").completion().join();
+```
+
+> `cordis.agent.fs` 中的具体工具类（`ReadFileTool` 等）为包私有，统一由
+> `FileSystemTools` 注册；新增自定义工具时，实现 `Tool` 并由 `ToolComponent` 包装。
 
 ---
 
@@ -704,7 +676,7 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 ```bash
 java -Dorg.slf4j.simpleLogger.showDateTime=true \
      -Dorg.slf4j.simpleLogger.dateTimeFormat='yyyy-MM-dd HH:mm:ss.SSS' \
-     -cp "$CP" cordis.app.AgentServer
+     -jar target/cordis-java.jar server
 ```
 
 级别约定：
@@ -739,12 +711,13 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 全部 demo 均由 `main` 方法与断言构成，不依赖测试框架：
 
 ```bash
-CP="target/classes:$(cat target/cp.txt)"
 for d in LifecycleDemo TenantDemo HttpDemo SqliteDemo SseDemo AgentDemo MemoryDemo \
          AgentHardeningDemo FsAgentDemo SkillAgentDemo AgentServerDemo HttpToolDemo BrowserToolDemo; do
-  java -cp "$CP" cordis.demo.$d > /dev/null 2>&1 && echo "$d ok" || echo "$d FAILED"
+  java -cp target/cordis-java.jar cordis.demo.$d > /dev/null 2>&1 && echo "$d ok" || echo "$d FAILED"
 done
 ```
+
+`BrowserToolDemo` 依赖 node，而 fat jar 里没有它；先跑一次 `./scripts/install-browser-deps.sh --dist target`，否则这一条会 FAILED。
 
 | Demo | 验证内容 |
 |---|---|

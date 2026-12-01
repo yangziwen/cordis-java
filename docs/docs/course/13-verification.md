@@ -51,17 +51,18 @@ final class AdaptiveLlm implements LlmClient {
 仓库里没有 JUnit，验证靠 14 个带 `main` 的 demo，每个内含断言：
 
 ```bash
-CP="target/classes:$(cat target/cp.txt)"
 for d in LifecycleDemo TenantDemo HttpDemo SqliteDemo SseDemo AgentDemo MemoryDemo \
          AgentHardeningDemo FsAgentDemo SkillAgentDemo AgentServerDemo HttpToolDemo BrowserToolDemo; do
-  java -cp "$CP" cordis.demo.$d > /dev/null 2>&1 && echo "$d ok" || echo "$d FAILED"
+  java -cp target/cordis-java.jar cordis.demo.$d > /dev/null 2>&1 && echo "$d ok" || echo "$d FAILED"
 done
 ```
+
+`BrowserToolDemo` 需要 node：fat jar 不包含它，先跑一次 `./scripts/install-browser-deps.sh --dist target`。
 
 这个选择有争议，但它的理由成立：
 
 - **输出格式即契约**。`[PASS]` / `[FAIL]` 可以被 shell grep，CI 可以只用几行脚本。
-- **零依赖**。不需要 surefire、不需要 JUnit，`mvn compile` 之后就能跑。
+- **零依赖**。不需要 surefire、不需要 JUnit，打一次 fat jar 之后就能跑。
 - **可读性**。一个 demo 就是一个完整的使用示例，比单测更适合教学。
 
 代价也很明确：**没有 IDE 集成、没有覆盖率、失败不会定位到具体断言**。项目变大之后应该换成真正的测试框架，`pom.xml` 里加 surefire 即可。
@@ -130,7 +131,7 @@ done
 
 **五、观测。** 把 `HistoryStats` 扩成完整的 trace：每轮耗时、每次工具成功率、每类 token 消耗。agent 的可运维性全靠这个。
 
-## 13.7 全书的三个结论
+## 13.7 三个结论
 
 写到最后一章，把能带走的东西压缩成三句话：
 
