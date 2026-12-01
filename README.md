@@ -625,6 +625,7 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 退回默认行为，启动时会提示一句。
 
 ### 网页控制台
+<img width="2728" height="1796" alt="image" src="https://github.com/user-attachments/assets/9a6cb5f9-9571-4a9c-a559-6f48878aab65" />
 
 命令行交互不适合演示与长文阅读，而服务端已经把 `/chat`（SSE）、`/health`、`/reset`、
 `/history`、`/sessions` 都备好了——**再加一个前端工程是浪费**。这里只做了一页：
@@ -643,13 +644,13 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
   标题不是另存的字段，而是**该会话第一条用户消息**——SQL 里用相关子查询取 `seq` 最小的 user 行，
   再在 Java 侧压成一行、超过 40 字截断。这样不必新增表结构，也不必在写入路径上维护「标题」这一列，
   代价是列表查询多做一次索引命中。列表在每轮对话结束（收到 `final`）和重置后自动刷新。
-- **右栏**是对话本身：头部摘要（模型与工具数）、对话流、输入框。工具调用折叠在 `<details>` 里，
+- **中间栏**是对话本身：头部摘要（模型与工具数）、对话流、输入框。工具调用折叠在 `<details>` 里，
   默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
   终答按 markdown 渲染（`marked`，只对「原始 HTML」这一类 token 转义，所以模型输出里的裸 `<script>` /
   `<img onerror>` 只会显示成字面量；不能改成先转义整段源码——那样代码块和行内 `code` 里的 `& <` 会被
   二次转义，页面上就会看到 `&lt;svg` 而不是 `<svg`。`javascript:` 链接降级成 `#`，外链加
   `target=_blank rel=noopener`）。工具结果保持纯文本，那是排查用的原文。
-- **最右侧**是工作区文件树（`GET /files`，一次一层、不递归），默认只展开根目录，点目录才去读它的下一层，
+- **右栏**是工作区文件树（`GET /files`，一次一层、不递归），默认只展开根目录，点目录才去读它的下一层，
   读过的层折叠再展开不再请求；「刷新」折回只展开根并重读。列目录复用 `FileSystemService.listSync`，
   所以树里的路径与 agent 能读到的范围一致——不会出现「树里有、模型读不到」。
   悬停任一行会现出「前往」：`POST /reveal` 交给系统文件管理器打开它所在的目录（访达里选中该项）。
