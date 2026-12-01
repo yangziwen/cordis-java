@@ -98,7 +98,7 @@ target/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*' --enab
 
 `install-browser-deps.sh` 按最小代价二选一：系统已有 node（≥18）就复用，零下载；没有则下载 driver-bundle，只取出当前平台那一个 node 落到 `target/lib/node`（macOS arm64 实测 141MB，耗时约 1.5 分钟），下载的 jar 用完即删。浏览器本体不下载——默认 `channel=chrome` 用系统 Chrome，没装 Chrome 就加 `--browser-channel ""` 改下 chromium（约 300MB）。
 
-`run-agent.sh` 是通用启动包装：install 时拷到 jar 旁边，也可直接用 `scripts/` 里那份。运行时它按 `PLAYWRIGHT_NODEJS_PATH` → `lib/node` → 系统 node（PATH / Homebrew / nvm）→ `lib/driver-bundle-*.jar`（退化成 classpath）的顺序挑一个，都没有就报错并提示装依赖；加 `CORDIS_VERBOSE=1` 会打印最终选了哪个 node。支持 `CORDIS_JAR` 指 jar、`JAVA_OPTS` 传 JVM 参数，其余参数原样转给 jar。
+`run-agent.sh` 是通用启动包装：install 时拷到 jar 旁边，也可直接用 `scripts/` 里那份。运行时它按 `PLAYWRIGHT_NODEJS_PATH` → `lib/node` → 系统 node（PATH / Homebrew / nvm）→ `lib/driver-bundle-*.jar`（退化成 classpath）的顺序挑一个，都没有就报错并提示装依赖；加 `CORDIS_VERBOSE=1` 会打印最终选了哪个 node。支持 `CORDIS_JAR` 指 jar、`JAVA_OPTS` 传 JVM 参数，其余参数原样转给 jar（配置项也可写进 `cordis.config`，见下一节）。
 
 实测四种情形，差别只在驱动启动耗时：
 
@@ -108,6 +108,40 @@ target/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*' --enab
 | 系统 node（24.x） | 414ms |
 | 只剩 `lib/driver-bundle-*.jar`（classpath 退路） | 9.3s（每次解压 218MB） |
 | 什么都没有 | 报错退出（exit=1），提示先跑 install 脚本 |
+
+### 把参数放进 cordis.config
+
+启动参数不必每次都敲在命令行上，`run-agent.sh` 会先读配置文件（先找脚本同目录，再找当前目录）：
+
+```bash
+# cordis.config —— 键名就是命令行参数去掉 -- 的部分，# 开头整行注释
+port = 8787
+bind = 127.0.0.1
+root = ~/agent-ws                # root / skills 会展开开头的 ~
+model = glm-5.3
+base-url = http://127.0.0.1:8900/v1
+allow-host = *.corp.com, api.example.com   # 逗号分隔，也可分多行写
+enable-browser = true
+browser-channel = chrome
+allow-write = true
+debug = false
+```
+
+```bash
+./scripts/run-agent.sh server                      # 全部按文件来
+./scripts/run-agent.sh server --port 9000          # 命令行覆盖文件里的 port
+./scripts/run-agent.sh server --config /tmp/x.cfg  # 或用环境变量 CORDIS_CONFIG
+./scripts/run-agent.sh server --no-config          # 临时忽略配置文件
+```
+
+优先级从高到低：**命令行 → cordis.config → 环境变量 → 程序默认值**。实现上只是把文件里的配置
+翻译成参数排在命令行参数之前，所以语义完全由 `AgentServer` 的解析器决定，脚本不复制一份默认值。
+
+三个边界行为：
+
+1. **只有 `server` 子命令读配置**。`cli` 的选项集不同（`--session` / `--resume` 等），注入会直接报 unknown option。
+2. **布尔项只能靠文件关掉**。`--enable-browser` 这类开关在解析器里是「出现即置 true」，命令行无法取消文件里的 `true`；要关就改文件或加 `--no-config`。
+3. **`--allow-host` 是累加的**。文件里的主机列表与命令行给的会合并，不是覆盖——这是解析器的多值语义，不是脚本的取舍。
 
 ---
 
