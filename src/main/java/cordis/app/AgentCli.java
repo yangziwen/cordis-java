@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -37,7 +38,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * 依然能接上上回的对话</b>；{@code --session} 则每次显式指定。
  *
  * <p>内置命令：{@code /help}、{@code /health}、{@code /history}、{@code /reset}、
- * {@code /exit}。
+ * {@code /exit}。对话中按 Ctrl-C 打断当前一轮（走 {@code POST /stop}，与服务端
+ * 粒度一致：当前这次模型调用/工具执行结束后停下），空闲时 Ctrl-C 退出；
+ * 对话中连按两下直接退出。
  */
 public final class AgentCli {
 
@@ -49,6 +52,12 @@ public final class AgentCli {
 
     /** 是否走 SSE；{@code --no-stream} 时为 false */
     private final boolean stream;
+
+    /** 是否有一轮正在跑：Ctrl-C 靠它分派“打断”还是“退出” */
+    private volatile boolean busy;
+
+    /** 已经发过 /stop 了（第二次 Ctrl-C 不再等） */
+    private final AtomicBoolean stopRequested = new AtomicBoolean();
 
     private AgentCli(String baseUrl, String session, boolean stream) {
         this.baseUrl = baseUrl;
@@ -104,8 +113,9 @@ public final class AgentCli {
         System.out.println("agent cli → " + cli.baseUrl + "  (session " + cli.session
                 + (cli.stream ? ", stream" : ", json")
                 + (resumed ? ", 续接上次历史" : "") + ")");
-        System.out.println("/help 看命令，/exit 退出");
+        System.out.println("/help 看命令，/exit 退出，对话中 Ctrl-C 打断当前一轮");
         System.out.println();
+        cli.installInterruptHandler();
 
         BufferedReader input = new BufferedReader(
                 new InputStreamReader(System.in, StandardCharsets.UTF_8));
@@ -129,6 +139,7 @@ public final class AgentCli {
                 System.out.println("  /history 回放本会话的问答历史（用户问题与模型终答）");
                 System.out.println("  /reset   清空本会话历史");
                 System.out.println("  /exit    退出");
+                System.out.println("  Ctrl-C   对话中：打断当前一轮（停在轮次边界）；空闲时：退出");
                 System.out.println("  当前模式：" + (cli.stream
                         ? "SSE 流式（启动时加 --no-stream 可关闭）"
                         : "一次性 JSON（--no-stream）"));
@@ -188,16 +199,27 @@ public final class AgentCli {
         }
     }
 
-    /** 一轮对话：默认走 SSE，过程事件逐帧打印 */
+    /** 一轮对话：默认走 SSE，过程事件逐帧打印；对话中 Ctrl-C 可打断 */
     private void chat(String message) {
         ObjectNode body = JSON.createObjectNode();
         body.put("session", session);
         body.put("message", message);
-        if (!stream) {
-            chatOnce(body);
-            return;
+        busy = true;
+        try {
+            if (stream) {
+                body.put("stream", true);
+                chatStream(body);
+            } else {
+                chatOnce(body);
+            }
+        } finally {
+            busy = false;
+            stopRequested.set(false);
         }
-        body.put("stream", true);
+    }
+
+    /** SSE 一轮：过程事件逐帧打印，流自然结束（含被 /stop 打断）才返回 */
+    private void chatStream(ObjectNode body) {
         long start = System.currentTimeMillis();
         try {
             HttpURLConnection connection = open("/chat", "POST");
@@ -236,6 +258,56 @@ public final class AgentCli {
         }
     }
 
+    /**
+     * 接管 SIGINT（Ctrl-C）。JDK 没有公开的拦截 API，而默认行为是直接杀进程
+     * ——那会留下服务端把这一轮跑到 maxSteps，白烧 token 且照样落库。
+     *
+     * <p>用 {@code sun.misc.Signal}：Windows 与非 POSIX 环境下拿不到，装不上
+     * 就退回默认行为（提示一句，不假装支持）。
+     */
+    private void installInterruptHandler() {
+        try {
+            sun.misc.Signal.handle(new sun.misc.Signal("INT"), sig -> onInterrupt());
+        } catch (Throwable t) {
+            System.err.println("[agent-cli] 接管 Ctrl-C 失败（" + t + "），将使用默认行为");
+        }
+    }
+
+    /** Ctrl-C：跑着就打断这一轮，空闲就退出；再按一次不再等，直接走 */
+    private void onInterrupt() {
+        if (!busy) {
+            System.out.println();
+            System.out.println("[退出]");
+            System.exit(0);
+        }
+        if (!stopRequested.compareAndSet(false, true)) {
+            System.exit(130);
+            return;
+        }
+        System.out.println();
+        System.out.println("   ⏹ 正在停止：当前这次模型调用/工具执行结束后停下"
+                + "（再按一次 Ctrl-C 直接退出）");
+        // 信号处理器里不能做网络调用（会卡住信号线程），丢给独立线程
+        Thread stopper = new Thread(this::requestStop, "agent-cli-stop");
+        stopper.setDaemon(true);
+        stopper.start();
+    }
+
+    /** POST /stop：服务端只置标记就返回，收尾归那条正在读的 /chat 流 */
+    private void requestStop() {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("session", session);
+        try {
+            JsonNode reply = post("/stop", body.toString());
+            if (!reply.path("stopping").asBoolean(false)) {
+                System.out.println("   （服务端说这一轮已经结束了）");
+            }
+        } catch (Exception e) {
+            System.out.println("   [停止请求失败] " + e.getMessage()
+                    + "（旧版 server 没有 /stop）");
+        }
+    }
+
     /** SSE 帧：工具调用用 →/← 成对，终答单独一段 */
     private void printEvent(JsonNode event, long start) {
         String type = event.path("type").asText();
@@ -254,8 +326,14 @@ public final class AgentCli {
                     + " / tool " + event.path("toolChars").asLong()
                     + "，" + event.path("messages").asInt() + " 条）");
         } else if ("final".equals(type)) {
+            String stopReason = event.path("stopReason").asText();
             System.out.println();
-            System.out.println(event.path("answer").asText());
+            if ("CANCELLED".equals(stopReason)) {
+                // 取消发生在轮次边界，没有终答可给
+                System.out.println("⏹ 已停止（停在轮次边界，已跑完的步骤留在历史里）");
+            } else {
+                System.out.println(event.path("answer").asText());
+            }
             System.out.println();
             StringBuilder summary = new StringBuilder();
             summary.append("   ").append(event.path("stopReason").asText())
@@ -327,7 +405,11 @@ public final class AgentCli {
                 }
             }
             System.out.println();
-            System.out.println(reply.path("answer").asText());
+            if ("CANCELLED".equals(reply.path("stopReason").asText())) {
+                System.out.println("⏹ 已停止（停在轮次边界，已跑完的步骤留在历史里）");
+            } else {
+                System.out.println(reply.path("answer").asText());
+            }
             System.out.println();
             System.out.println("   " + reply.path("stopReason").asText()
                     + "，" + reply.path("steps").asInt() + " 轮，"

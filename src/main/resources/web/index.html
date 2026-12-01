@@ -100,6 +100,10 @@
   }
   #input:focus { outline: none; border-color: var(--accent); }
   #send { height: 44px; padding: 0 16px; }
+  /* 停止键只在跑的时候出现：常驻一个不可用按钮反而让人以为卡住了 */
+  #stop { height: 44px; padding: 0 14px; color: var(--errfg); border-color: var(--errfg); }
+  #stop:hover:not(:disabled) { color: var(--bg); background: var(--errfg); border-color: var(--errfg); }
+  #stop[hidden] { display: none; }
   .cursor::after { content: "▌"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
 
@@ -131,6 +135,7 @@
     <div id="log"></div>
     <form id="composer">
       <textarea id="input" rows="1" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
+      <button id="stop" type="button" hidden title="打断这一轮：当前这次模型调用/工具执行结束后停下">停止</button>
       <button id="send" type="submit">发送</button>
     </form>
   </main>
@@ -143,6 +148,7 @@
   var logBox = document.getElementById('log');
   var input = document.getElementById('input');
   var sendBtn = document.getElementById('send');
+  var stopBtn = document.getElementById('stop');
   var resetBtn = document.getElementById('reset');
   var newBtn = document.getElementById('new');
   var sessionBox = document.getElementById('session');
@@ -221,7 +227,12 @@
 
   function finishTurn(turn, ev) {
     turn.answer.classList.remove('cursor');
-    turn.answer.textContent = ev.answer || '（模型没有给出文字）';
+    if (ev.stopReason === 'CANCELLED') {
+      // 取消发生在轮次边界，没有终答可给；说清“停在哪”比留一片空白强
+      turn.answer.textContent = '⏹ 已停止。已跑完的步骤留在历史里，下一轮可以接着问。';
+    } else {
+      turn.answer.textContent = ev.answer || '（模型没有给出文字）';
+    }
     var foot = '停止原因 ' + ev.stopReason + ' · ' + ev.steps + ' 轮 · '
       + ev.toolCalls + ' 次工具 · ' + ev.elapsedMs + 'ms';
     // 只有 --debug 才会有 stats 帧；没开就少这一截
@@ -307,9 +318,42 @@
     return step();
   }
 
+  // 跑的时候把“发送”换成“停止”：两个按钮同时可用容易误点，也挤窄屏
+  function setBusy(on) {
+    busy = on;
+    sendBtn.disabled = on;
+    stopBtn.hidden = !on;
+    if (!on) {
+      stopBtn.disabled = false;
+      stopBtn.textContent = '停止';
+    }
+  }
+
+  // 打断这一轮。服务端的取消粒度是“轮”不是毫秒：正在跑的模型调用与工具执行
+  // 不会被打断，所以这里只置灰等 final 帧，不自己把界面收掉
+  function stopRun() {
+    if (!busy) return;
+    stopBtn.disabled = true;
+    stopBtn.textContent = '停止中…';
+    fetch('/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: session })
+    }).then(function (res) { return res.json(); }).then(function (data) {
+      if (!data.stopping) {
+        stopBtn.disabled = false;
+        stopBtn.textContent = '停止';
+        note('这一轮已经结束了，没有可打断的 run');
+      }
+    }).catch(function (e) {
+      stopBtn.disabled = false;
+      stopBtn.textContent = '停止';
+      note('停止失败：' + (e.message || e));
+    });
+  }
+
   function send(text) {
-    busy = true;
-    sendBtn.disabled = true;
+    setBusy(true);
     addUser(text);
     var turn = addBot();
     fetch('/chat', {
@@ -326,8 +370,7 @@
     }).catch(function (e) {
       failTurn(turn, e.message || String(e));
     }).then(function () {
-      busy = false;
-      sendBtn.disabled = false;
+      setBusy(false);
       input.focus();
     });
   }
@@ -500,6 +543,8 @@
   });
 
   newBtn.addEventListener('click', newSession);
+
+  stopBtn.addEventListener('click', stopRun);
 
   resetBtn.addEventListener('click', function () {
     if (busy || !window.confirm('删除会话 ' + session + ' 的历史？')) return;

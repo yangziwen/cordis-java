@@ -58,7 +58,7 @@ public class ConversationService extends Service {
      * 模型窗口顶满。
      */
     public AgentCall send(final String sessionId, final String input) {
-        final AgentCall call = new AgentCall(ctx.scheduler.defer());
+        final AgentCall call = new AgentCall(ctx.scheduler.defer(), ctx.scheduler.defer());
         ctx.scheduler.offload(() -> {
             try {
                 List<LlmMessage> history = memory.loadQaSync(sessionId);
@@ -74,6 +74,8 @@ public class ConversationService extends Service {
                 call.complete(result);
             } catch (Throwable t) {
                 call.fail(t);
+            } finally {
+                call.markFinished();
             }
             return null;
         });

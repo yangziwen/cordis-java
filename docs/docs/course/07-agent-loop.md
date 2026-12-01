@@ -204,7 +204,16 @@ stateDiagram-v2
   Cancelled --> [*]: completion 以 CancellationException 失败
 ```
 
-这是刻意的取舍：真正的毫秒级取消需要流式读循环配合（在 `readUtf8Line` 里判标志），复杂度大幅上升，收益有限。当前语义足够"用户点停止"这个场景——最多多等一次模型往返。
+这是刻意的取舍：真正的毫秒级取消需要流式读循环配合（在 `readUtf8Line` 里判标志），复杂度大幅上升，收益有限。当前语义足够"用户点停止"这个场景——最多多等一次模型往返。HTTP 层的 `POST /stop` 就是这层封装：置标志、立刻返回，收尾归那条 `/chat` 连接（它以 `stopReason:CANCELLED` 收尾）。
+
+但 `dispose` 有一个坑：**completion 立刻失败，loop 却还没停**。`dispose` 把 completion 打失败的同时，worker 可能还在收尾当前这次模型调用——此时去碰 `history`（落库、裁剪）就是与它并发写同一个列表。所以 `AgentCall` 另有一个 `finished()`：worker 真正退出时才结算。要接着动历史的调用方先等它：
+
+```java
+result = call.completion().join();      // 正常路径
+// 取消路径：
+call.finished().join();                  // 等 worker 停手，历史不再变
+result = new AgentResult("", StopReason.CANCELLED, steps, toolCalls);
+```
 
 一个容易忽略的点：**取消后已产生的消息仍然落库**。保留已发生的事实，比丢弃半段对话更可控；`ConversationService` 明确写明了这个行为。
 

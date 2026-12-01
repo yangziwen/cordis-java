@@ -24,20 +24,37 @@ import cordis.core.Promise;
  *
  * <p>dispose 幂等，任意线程可调；取消后 completion 以
  * {@link CancellationException} 失败，与网络故障在类型上可区分。
+ *
+ * <p><b>dispose 立刻失败，loop 却还没停</b>——所以另有一个 {@link #finished()}：
+ * 它在 loop 的 worker 真正退出时结算（取消与正常结束都算）。要在 run 之后
+ * 接着动 {@code history} 的调用方（落库、裁剪）必须先等它，否则会与 worker
+ * 的追加并发写同一个列表。
  */
 public final class AgentCall implements Disposable {
 
     private final Deferred<AgentResult> completion;
 
+    private final Deferred<Void> finished;
+
     private final AtomicBoolean cancelled = new AtomicBoolean();
 
-    AgentCall(Deferred<AgentResult> completion) {
+    AgentCall(Deferred<AgentResult> completion, Deferred<Void> finished) {
         this.completion = completion;
+        this.finished = finished;
     }
 
     /** run 结束（终答 / 失败 / 被取消）时结算；结果里的 stopReason 说明怎么结束的 */
     public Promise<AgentResult> completion() {
         return completion.promise();
+    }
+
+    /**
+     * loop 的 worker 真正退出时结算。被取消时会早于（也可能晚于）
+     * {@link #completion()} 的失败——completion 说的是“还要不要结果”，
+     * 这个说的是“历史列表停止变化”。
+     */
+    public Promise<Void> finished() {
+        return finished.promise();
     }
 
     public boolean isCancelled() {
@@ -64,6 +81,11 @@ public final class AgentCall implements Disposable {
         if (!cancelled.get()) {
             completion.reject(error);
         }
+    }
+
+    /** 由持有 worker 的一方在 finally 里调（包内可见）：worker 已停手，历史不会再变 */
+    void markFinished() {
+        finished.resolve(null);
     }
 
 }

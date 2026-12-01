@@ -11,7 +11,8 @@ package cordis.agent;
  *   <li>{@link StopReason#MAX_STEPS}：打满轮数上限，模型还想继续调工具；
  *       框架随即强制收尾（不带工具清单再问一次），{@link #answer} 是模型
  *       基于已有工具结果给出的总结——收尾调用失败时退回空串。任务
- *       <b>没有完成</b>，调用方仍应视作截断。</li>
+ *       <b>没有完成</b>，调用方仍应视作截断；</li>
+ *   <li>{@link StopReason#CANCELLED}：被中途叫停，{@link #answer} 为空。</li>
  * </ul>
  *
  * <p>早先的实现把后者拼成一句 {@code "(max steps reached: N)"} 当正常答案
@@ -30,6 +31,14 @@ public final class AgentResult {
 
         /** 打满 maxSteps，模型仍在请求工具 */
         MAX_STEPS,
+
+        /**
+         * 被人为中断（{@code AgentCall.dispose()}）：loop 在轮间退出，不再
+         * 开始下一轮，{@link #answer} 为空串。loop 本身不造这个值（它只抛
+         * {@code CancellationException}）——这是等 worker 停手之后，由想给
+         * 调用方一个终态的宿主（如 HTTP 层的 {@code /stop}）拼出来的。
+         */
+        CANCELLED,
 
     }
 

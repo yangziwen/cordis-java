@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -28,6 +29,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cordis.agent.AgentCall;
 import cordis.agent.AgentListener;
 import cordis.agent.AgentPlugin;
 import cordis.agent.AgentResult;
@@ -85,6 +87,9 @@ import cordis.util.Maps;
  *       {@code Accept: text/event-stream}）→ 逐帧
  *       {@code data: {type:step|tool_start|tool|final|error,...}}</li>
  *   <li>{@code POST /reset} {"session":"..."} → 删除该会话的库内历史与缓存</li>
+ *   <li>{@code POST /stop} {"session":"..."} → 打断该会话正在跑的一轮
+ *       （{@code stopping:false} 表示当时没有在跑）；被打断的请求以
+ *       {@code stopReason:CANCELLED} 收尾</li>
  *   <li>{@code POST /history} {"session":"..."} → 该会话的问答主干
  *       （qa=1：用户问题与模型终答；工具过程只存档、不在此返回）</li>
  * </ul>
@@ -196,6 +201,14 @@ public final class AgentServer implements AutoCloseable {
 
     private final Object sessionsLock = new Object();
 
+    /**
+     * 正在跑的会话 → 本次 run 的句柄，{@code /stop} 靠它找到要打断的那一次。
+     * 同一会话的 chat 在 {@code synchronized (history)} 内串行，所以一个会话
+     * 至多一条；不同会话互不可见。
+     */
+    private final Map<String, AgentCall> running =
+            new ConcurrentHashMap<String, AgentCall>();
+
     /** 会话记忆服务；start() 成功后非空 */
     private MemoryService memory;
 
@@ -306,6 +319,7 @@ public final class AgentServer implements AutoCloseable {
             http.createContext("/health", this::handleHealth);
             http.createContext("/chat", this::handleChat);
             http.createContext("/reset", this::handleReset);
+            http.createContext("/stop", this::handleStop);
             http.createContext("/history", this::handleHistory);
             http.createContext("/sessions", this::handleSessions);
             http.setExecutor(Executors.newFixedThreadPool(HTTP_THREADS, r -> {
@@ -524,6 +538,41 @@ public final class AgentServer implements AutoCloseable {
     }
 
     /**
+     * 打断某个会话正在跑的那一轮：置取消标记后立刻返回，不等 loop 退出——
+     * 收尾是那条 SSE 连接自己的事。
+     *
+     * <p>取消粒度是<b>轮</b>不是毫秒：正在进行的模型调用与工具执行不会被砍断，
+     * loop 在当前这次调用返回后的下一个轮次边界退出。这样历史永远停在
+     * {@code tool_calls} 与 tool 结果配对完整的位置，落库与下一轮加载都不需要
+     * 修补悬空的调用。
+     *
+     * <p>句柄找到了但 loop 恰好刚刚跑完：{@code dispose} 落到已结算的
+     * completion 上是空操作，调用方拿到的仍是正常结果，这里照样回
+     * {@code stopping:true}——「我叫停的那一刻它确实在跑」，没有说谎的必要。
+     */
+    private void handleStop(HttpExchange exchange) {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            writeError(exchange, 405, "use POST");
+            return;
+        }
+        try {
+            JsonNode request = JSON.readTree(readBody(exchange));
+            String session = text(request, "session");
+            AgentCall call = session.isEmpty() ? null : running.get(session);
+            if (call != null) {
+                call.dispose();
+            }
+            ObjectNode body = JSON.createObjectNode();
+            body.put("session", session);
+            body.put("stopping", call != null);
+            write(exchange, 200, JSON.writeValueAsBytes(body));
+        } catch (Exception e) {
+            LOG.warn("stop failed", e);
+            writeError(exchange, 500, messageOf(e));
+        }
+    }
+
+    /**
      * 回放会话的问答主干（qa=1）：用户问题与模型终答逐条返回。
      * 直接读库（与重启后 /chat 的加载同源）；工具过程行不在其中。
      */
@@ -622,6 +671,90 @@ public final class AgentServer implements AutoCloseable {
         }
     }
 
+    // ---------- 跑一轮 ----------
+
+    /**
+     * 跑一轮并落库，返回终态；被 {@code /stop} 打断时返回
+     * {@link AgentResult.StopReason#CANCELLED}。
+     *
+     * <p>取消路径比正常路径多做两件事：
+     *
+     * <ul>
+     *   <li>等 {@code call.finished()}：completion 被 dispose 立刻打失败，但
+     *       worker 还在收尾当前这次模型调用／工具执行，此时碰 {@code history}
+     *       就是与它并发写同一个列表；</li>
+     *   <li>自己拼一个 CANCELLED 结果：loop 抛的是异常，没人会替调用方说明
+     *       “这一轮是怎么结束的”。轮次与工具次数只能从监听器里数出来。</li>
+     * </ul>
+     *
+     * <p>被打断的轮次照样落库：用户的问题与已经跑完的步骤是真实发生的，下一轮
+     * 该看见它们；落库后同样收敛为问答主干，工具过程不进入下一次请求。
+     */
+    private AgentResult runSession(String session, List<LlmMessage> history,
+                                   String message, AgentListener listener) throws Exception {
+        final RunTally tally = new RunTally();
+        final AgentListener counted =
+                tallying(listener == null ? AgentListener.NONE : listener, tally);
+        synchronized (history) {
+            final int before = history.size();
+            final AgentCall call = agent().run(history, message, counted);
+            running.put(session, call);
+            AgentResult result;
+            try {
+                result = call.completion().join();
+            } catch (CancellationException e) {
+                call.finished().join();
+                result = new AgentResult("", AgentResult.StopReason.CANCELLED,
+                        tally.steps, tally.toolCalls);
+            } finally {
+                running.remove(session, call);
+            }
+            persist(session, history, before);
+            return result;
+        }
+    }
+
+    /** 一轮 run 里已发生的轮次与工具次数：取消时没有 AgentResult 可读，只能自己数 */
+    private static final class RunTally {
+
+        int steps;
+
+        int toolCalls;
+
+    }
+
+    /** 包一层：除转发给调用方，顺便把轮次与工具次数记进 {@code tally} */
+    private static AgentListener tallying(final AgentListener delegate, final RunTally tally) {
+        return new AgentListener() {
+            @Override
+            public void onStep(int step, int visibleTools) {
+                tally.steps++;
+                delegate.onStep(step, visibleTools);
+            }
+
+            @Override
+            public void onToolStart(String name, String arguments) {
+                delegate.onToolStart(name, arguments);
+            }
+
+            @Override
+            public void onToolResult(String name, String result) {
+                tally.toolCalls++;
+                delegate.onToolResult(name, result);
+            }
+
+            @Override
+            public void onReply(String content) {
+                delegate.onReply(content);
+            }
+
+            @Override
+            public void onStats(int step, cordis.agent.HistoryStats stats) {
+                delegate.onStats(step, stats);
+            }
+        };
+    }
+
     // ---------- 两种响应 ----------
 
     /** 一次性 JSON：过程事件随响应一起返回，适合脚本与 curl */
@@ -629,13 +762,7 @@ public final class AgentServer implements AutoCloseable {
                           String message, String session) throws Exception {
         final List<Map<String, Object>> collected = new ArrayList<Map<String, Object>>();
         final long start = System.currentTimeMillis();
-        AgentResult result;
-        synchronized (history) {
-            final int before = history.size();
-            result = agent().run(history, message, collector(collected))
-                    .completion().join();
-            persist(session, history, before);
-        }
+        AgentResult result = runSession(session, history, message, collector(collected));
         ObjectNode body = JSON.createObjectNode();
         body.put("session", session);
         body.put("answer", result.answer == null ? "" : result.answer);
@@ -693,12 +820,7 @@ public final class AgentServer implements AutoCloseable {
                     sseWrite(out, writeLock, event);
                 }
             };
-            AgentResult result;
-            synchronized (history) {
-                final int before = history.size();
-                result = agent().run(history, message, listener).completion().join();
-                persist(session, history, before);
-            }
+            AgentResult result = runSession(session, history, message, listener);
             Map<String, Object> finalEvent = event("final");
             finalEvent.put("session", session);
             finalEvent.put("answer", result.answer == null ? "" : result.answer);

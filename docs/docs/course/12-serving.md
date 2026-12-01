@@ -27,13 +27,14 @@ if (config.browser())            { /* BrowserPlugin + BrowserTools */ }
 
 **每个 fiber 都记着。** `fibers` 列表在 `stop()` 时逆序 dispose，整个进程优雅收摊。
 
-## 12.2 接口：四个端点
+## 12.2 接口：端点一览
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/health` | 模型、记忆文件、可见工具、技能数、写入策略、会话数、http/browser 状态 |
 | POST | `/chat` | `{"session","message","stream"}` → 一次性 JSON 或 SSE |
 | POST | `/reset` | 删除该会话的库内历史与内存缓存 |
+| POST | `/stop` | 打断该会话正在跑的一轮（`stopping:false` = 当时没在跑） |
 | POST | `/history` | 回放问答主干（qa=1） |
 
 `/health` 值得单独说：它把**安全状态**和**能力状态**都暴露出来了。
@@ -165,6 +166,8 @@ public void shutdown() {
 ## 12.8 CLI 与 "会话即字符串"
 
 `AgentCli` 默认走 SSE 逐帧输出，`--resume` 会读回上次的 session id（存在当前目录 `.agent-cli-session`）。
+
+对话中按 Ctrl-C 打断这一轮：客户端接管 SIGINT，发 `POST /stop`，然后**继续读完**这条流再回到提示符。不接管也行——但默认 SIGINT 直接杀进程，服务端感知不到断连，会抱着这一轮跑到 `maxSteps`，白烧 token 还照样落库。空闲时 Ctrl-C 退出，连按两下直接 `exit 130`。
 
 这个设计让"重启进程后继续聊"变得自然：会话的标识不在服务端内存里，而在客户端。服务端只认字符串。因此：
 

@@ -147,13 +147,16 @@ public class AgentService extends Service {
      */
     public AgentCall run(final List<LlmMessage> history, final String input,
                          final AgentListener listener) {
-        final AgentCall call = new AgentCall(ctx.scheduler.defer());
+        final AgentCall call = new AgentCall(ctx.scheduler.defer(), ctx.scheduler.defer());
         final boolean stats = statsEnabled;
         ctx.scheduler.offload(() -> {
             try {
                 call.complete(runBlocking(history, input, call, listener, stats));
             } catch (Throwable t) {
                 call.fail(t);
+            } finally {
+                // worker 退出才表示 history 不再被改写；取消路径下 join 已提前失败
+                call.markFinished();
             }
             return null;
         });

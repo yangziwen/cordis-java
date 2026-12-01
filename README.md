@@ -587,14 +587,21 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 | POST | `/chat` | `{"session":"可选","message":"...","stream":false}` → `{"session","answer","stopReason","steps","toolCalls","elapsedMs","events"}` |
 | POST | `/chat` | 加 `"stream":true` 或 `Accept: text/event-stream` → 逐帧 `data: {"type":...}` |
 | POST | `/reset` | `{"session":"..."}` 删除该会话的库内历史与内存缓存 |
+| POST | `/stop` | `{"session":"..."}` → `{"session","stopping":true|false}` 打断该会话正在跑的一轮；被打断的那次请求以 `stopReason:CANCELLED` 收尾 |
 | POST | `/history` | `{"session":"..."}` → `{"session","count","messages":[{"role","content"}]}` 回放问答主干（qa=1，工具过程不返回） |
 | GET | `/sessions` | → `{"count","sessions":[{"id","title","createdAt","updatedAt","messages"}]}` 会话列表，最近活跃在前；`title` 取首条用户消息（压成一行、超 40 字截断） |
 
-SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（仅 `--debug`，每次模型调用前的历史文本量）、`tool_start`、`tool`（工具结果）、`final`、`error`。
+SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（仅 `--debug`，每次模型调用前的历史文本量）、`tool_start`、`tool`（工具结果）、`final`、`error`。`final` 的 `stopReason` 有三个值：`ANSWERED`、`MAX_STEPS`、`CANCELLED`（被 `/stop` 打断，`answer` 为空）。
+
+### 打断
+
+`POST /stop` 只置取消标记，立刻返回，收尾由那条正在跑的 `/chat` 连接自己完成。**粒度是轮不是毫秒**：正在进行的模型调用与工具执行不会被打断，loop 在当前这次调用返回后的下一个轮次边界退出——历史因此总是停在 `tool_calls` 与 tool 结果配对完整的位置。
+
+取消路径比正常结束时多做两件事：等 `AgentCall.finished()`（`completion` 被 `dispose` 立刻打失败，但 worker 还在收尾，此时碰 `history` 就是与它并发写）、自己拼一个 `CANCELLED` 结果（loop 抛的是异常，轮次与工具次数只能从监听器里数）。被打断的轮次照样落库并收敛为问答主干：用户的问题与已跑完的步骤是真实发生的，下一轮看得见它们，工具过程依旧不重发。
 
 ### 并发模型
 
-锁仅保护单个会话的 `history`：同一会话串行，不同会话可真正并发。过程事件通过每次 run 独立的 `AgentListener` 传递，天然按次隔离，无需全局串行。
+锁仅保护单个会话的 `history`：同一会话串行，不同会话可真正并发。过程事件通过每次 run 独立的 `AgentListener` 传递，天然按次隔离，无需全局串行。另有一张 `running` 表记着「会话 → 当前 run 的句柄」，只给 `/stop` 用；会话内串行保证一个会话至多一条。
 
 ### AgentCli
 
@@ -604,6 +611,15 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 
 默认读取 SSE 并逐帧输出；`--no-stream` 回退为一次性 JSON；`--session` 显式指定会话；
 `--resume` 续用上次保存的会话 id；内置 `/help` `/health` `/history` `/reset` `/exit`。
+
+**Ctrl-C 也能打断**，且两种模式都行：跑着的时候按下 → 客户端自己发 `POST /stop`，然后**继续读完**这条流
+（所以要看到终答那段才回到提示符），打印 `⏹ 已停止` 与 `CANCELLED，n 轮`；空闲时按下 → 退出；
+对话中连按两下 → 不等了，直接 `exit 130`。
+
+为什么不用默认的“杀进程”：默认 SIGINT 会直接砸掉客户端，服务端**感知不到**断连，会抱着这一轮跑到
+`maxSteps` 才停——白烧 token，而且照样落库。握手改成了显式 `/stop`，两边看到的是同一个收尾点。
+信号接管用 `sun.misc.Signal`（JDK 没有公开的 SIGINT 拦截 API）；Windows 等拿不到的环境下装不上就
+退回默认行为，启动时会提示一句。
 
 ### 网页控制台
 
@@ -626,6 +642,9 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
   代价是列表查询多做一次索引命中。列表在每轮对话结束（收到 `final`）和重置后自动刷新。
 - **右栏**是对话本身：头部摘要（模型与工具数）、对话流、输入框。工具调用折叠在 `<details>` 里，
   默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
+- **停止**：跑的时候「发送」旁边才出现红色的「停止」（平时不占位，避免一个永远点不动的按钮），
+  点击即 `POST /stop`，按钮转「停止中…」等 `final` 帧收尾——界面不自己把这一轮收掉，因为
+  服务端要等手上这次模型调用/工具执行跑完才停，自说自话地关掉会掩盖真实状态。
 - **字数观测**只有服务端开了 `--debug` 才出现：每次模型调用前的一行 `↳ 请求 1,234 字符历史 + system 320：
   user 18 · assistant 900 · tool 133 · 4 条`，页脚额外给出「单次请求峰值」。没开 `--debug` 时服务端不发
   `stats` 帧，这些行连同峰值自然消失——页面不额外做开关，跟着服务端走。
