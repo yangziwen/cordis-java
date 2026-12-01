@@ -312,7 +312,8 @@ public class FileSystemService extends Service {
 
     private static void requireRegularFile(Path file) {
         if (!Files.isRegularFile(file)) {
-            throw new IllegalArgumentException("not a regular file: " + file);
+            throw new IllegalArgumentException("not a regular file: " + file
+                    + "（路径相对工作区根；不确定有哪些文件就先 list_dir）");
         }
     }
 

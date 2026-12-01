@@ -39,7 +39,8 @@ final class EditFileTool implements Tool {
     @Override
     public String parametersSchema() {
         return "{\"type\":\"object\",\"properties\":{"
-                + "\"path\":{\"type\":\"string\",\"description\":\"目标文件路径，相对工作区根\"},"
+                + "\"path\":{\"type\":\"string\",\"description\":\"目标文件路径，相对工作区根"
+                + "（如 notes.md、素材/说明.md）；不确定就先 list_dir\"},"
                 + "\"oldText\":{\"type\":\"string\",\"description\":\"要被替换的原文（逐字符一致）\"},"
                 + "\"newText\":{\"type\":\"string\",\"description\":\"替换后的新文本\"}},"
                 + "\"required\":[\"path\",\"oldText\",\"newText\"]}";

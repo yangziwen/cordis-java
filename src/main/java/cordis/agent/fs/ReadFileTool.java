@@ -30,14 +30,16 @@ final class ReadFileTool implements Tool {
 
     @Override
     public String description() {
-        return "读取文本文件的一段。offset 是 1 基行号，lines 是最多读的行数"
-                + "（默认 30）。返回的行不含换行符。";
+        return "读取工作区内一个文本文件的一段（offset 是 1 基行号，lines 是最多读的行数，"
+                + "默认 30）。path 相对工作区根，如 notes.md 或 素材/说明.md；"
+                + "不确定文件名或它在哪一层子目录时，先 list_dir。";
     }
 
     @Override
     public String parametersSchema() {
         return "{\"type\":\"object\",\"properties\":{"
-                + "\"path\":{\"type\":\"string\",\"description\":\"文件路径，相对工作区根\"},"
+                + "\"path\":{\"type\":\"string\",\"description\":\"文件路径，相对工作区根"
+                + "（如 notes.md、素材/说明.md）；不要传工作区外的绝对路径\"},"
                 + "\"offset\":{\"type\":\"integer\",\"description\":\"起始行号（1 基），默认 1\"},"
                 + "\"lines\":{\"type\":\"integer\",\"description\":\"最多读多少行，默认 30\"}},"
                 + "\"required\":[\"path\"]}";

@@ -38,7 +38,8 @@ final class WriteFileTool implements Tool {
     @Override
     public String parametersSchema() {
         return "{\"type\":\"object\",\"properties\":{"
-                + "\"path\":{\"type\":\"string\",\"description\":\"目标文件路径，相对工作区根\"},"
+                + "\"path\":{\"type\":\"string\",\"description\":\"目标文件路径，相对工作区根"
+                + "（如 notes.md、素材/说明.md）；不确定目录就先 list_dir\"},"
                 + "\"content\":{\"type\":\"string\",\"description\":\"完整的文件内容\"}},"
                 + "\"required\":[\"path\",\"content\"]}";
     }

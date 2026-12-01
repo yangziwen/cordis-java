@@ -56,8 +56,10 @@ final class PathScope {
         }
         Path candidate = root.resolve(raw.trim()).normalize();
         if (!candidate.startsWith(root)) {
+            // 绝对路径会被 Path.resolve 整个替换掉 root，所以这里等价于「只接受
+            // 相对工作区根的路径」；错误文本要把这条说给模型听，否则它只会反复重试
             throw new IllegalArgumentException("path escapes workspace root " + root
-                    + ": " + raw);
+                    + ": " + raw + "（只接受相对工作区根的路径，如 notes.md；不要传绝对路径）");
         }
         verifyReal(candidate, raw);
         return candidate;

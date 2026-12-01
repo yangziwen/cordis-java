@@ -34,7 +34,8 @@ final class ListDirTool implements Tool {
     @Override
     public String description() {
         return "列出指定目录下的文件和子目录（不递归）。路径必须在工作区内，"
-                + "相对路径相对工作区根。";
+                + "相对路径相对工作区根。不确定工作区里有什么、或不知道目标文件在哪一层时，"
+                + "先调这个工具（不传 path 就是工作区根）。";
     }
 
     @Override
