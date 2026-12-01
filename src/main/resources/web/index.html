@@ -688,6 +688,8 @@
 
   document.getElementById('composer').addEventListener('submit', function (e) {
     e.preventDefault();
+    // 输入法还在选词时回车只属于输入法；有些浏览器会把它当成表单提交，先拦一道
+    if (composing) return;
     var text = input.value.trim();
     if (!text || busy) return;
     input.value = '';
@@ -695,11 +697,27 @@
     send(text);
   });
 
+  // 中文/日文输入法用回车「上屏」候选词，这颗回车不是发送。判断不能只看
+  // 事件自带的 isComposing：Safari 是先 compositionend 再补上一个 isComposing=false
+  // 的 keydown，同一颗回车会被当成普通回车——所以还要自己记一个刚结束的窗口。
+  var composing = false;
+  var composingEndedAt = 0;
+
+  input.addEventListener('compositionstart', function () {
+    composing = true;
+  });
+
+  input.addEventListener('compositionend', function () {
+    composing = false;
+    composingEndedAt = Date.now();
+  });
+
   input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      document.getElementById('composer').dispatchEvent(new Event('submit'));
-    }
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    if (composing || e.isComposing || e.keyCode === 229) return;
+    if (Date.now() - composingEndedAt < 50) return;
+    e.preventDefault();
+    document.getElementById('composer').dispatchEvent(new Event('submit'));
   });
 
   input.addEventListener('input', function () {
