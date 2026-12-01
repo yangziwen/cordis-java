@@ -5,8 +5,9 @@
   },
   "scripts": {
     "docs:sync": "mkdir -p docs/course && cp ../course/*.md docs/course/",
+    "icon:build": "rsvg-convert -w 1024 -h 1024 logo.svg -o docs/.vuepress/public/logo.png",
     "docs:dev": "npm run docs:sync && export NODE_OPTIONS=--openssl-legacy-provider && vuepress dev docs",
-    "docs:build": "npm run docs:sync && export NODE_OPTIONS=--openssl-legacy-provider && vuepress build docs"
+    "docs:build": "npm run docs:sync && npm run icon:build && export NODE_OPTIONS=--openssl-legacy-provider && vuepress build docs"
   },
   "overrides": {
     "lodash.template": "4.4.0"
