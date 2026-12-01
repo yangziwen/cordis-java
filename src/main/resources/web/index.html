@@ -71,7 +71,7 @@
   }
   #reset { padding: 4px 10px; font-size: 12px; }
 
-  /* ---------- 右栏：对话 ---------- */
+  /* ---------- 中栏：对话 ---------- */
   .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   header {
     display: flex; align-items: center; gap: 10px;
@@ -107,7 +107,48 @@
   .cursor::after { content: "▌"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
 
-  /* 窄屏：左栏改成横向滚动的条，不占高度 */
+  /* ---------- 右栏：工作区文件树 ---------- */
+  /* 复用 aside 的底色与宽度，只把分隔线换到左边：这一栏在对话右边 */
+  aside.files { width: 264px; flex: 0 0 264px; border-right: none; border-left: 1px solid var(--line); }
+  .files-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; }
+  .files-head strong {
+    flex: 1; min-width: 0; font-size: 14px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #refresh { padding: 2px 8px; font-size: 12px; }
+  /* 宽屏三栏都在，「文件」按钮与抽屉内的 × 只在窄屏出现 */
+  #files-toggle { display: none; margin-left: auto; padding: 2px 10px; font-size: 12px; }
+  #files-close { display: none; width: 22px; height: 22px; padding: 0; font-size: 15px; line-height: 1; border: none; background: none; color: var(--dim); }
+  .tree { flex: 1; overflow: auto; padding: 0 8px 12px; }
+  .node {
+    display: flex; align-items: center; gap: 4px; min-width: 0;
+    padding: 2px 6px; border-radius: 6px; font-size: 13px; white-space: nowrap;
+  }
+  .node.dir { cursor: pointer; }
+  .node:hover { background: var(--bg); }
+  .node .tw { flex: 0 0 10px; font-size: 10px; color: var(--dim); }
+  .node .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .node .sz { flex: 0 0 auto; padding-left: 8px; font-size: 11px; color: var(--dim); }
+  /* 「前往」：悬停这一行才现形，平时不挤名字也不制造噪音 */
+  .node .go {
+    flex: 0 0 auto; margin-left: 4px; padding: 0 6px; font-size: 11px; line-height: 16px;
+    color: var(--dim); border-radius: 5px; opacity: 0;
+  }
+  .node:hover .go, .node .go:focus { opacity: 1; }
+  @media (hover: none) { .node .go { opacity: 1; } }
+  .tree .hint { padding: 4px 0 4px 18px; font-size: 12px; color: var(--dim); }
+
+  /* 窄屏：左栏改成横向滚动的条；文件树收成右侧抽屉，由 header 的「文件」按钮唤起 */
+  @media (max-width: 960px) {
+    aside.files {
+      display: none; position: fixed; top: 0; right: 0; bottom: 0; z-index: 20;
+      width: 264px; box-shadow: -8px 0 24px rgba(0, 0, 0, .18);
+    }
+    body.files-open aside.files { display: flex; }
+    #files-toggle { display: inline-block; }
+    /* 抽屉盖住了 header 里的那颗按钮，所以抽屉自己带一个关闭键 */
+    #files-close { display: block; }
+  }
   @media (max-width: 720px) {
     .app { flex-direction: column; }
     aside { width: auto; flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--line); }
@@ -131,7 +172,10 @@
   </aside>
 
   <main class="pane">
-    <header><span id="meta">连接中…</span></header>
+    <header>
+      <span id="meta">连接中…</span>
+      <button id="files-toggle" type="button" title="显示/隐藏工作区文件树">文件</button>
+    </header>
     <div id="log"></div>
     <form id="composer">
       <textarea id="input" rows="1" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
@@ -139,6 +183,15 @@
       <button id="send" type="submit">发送</button>
     </form>
   </main>
+
+  <aside class="files">
+    <div class="files-head">
+      <strong id="tree-root" title="工作区根目录">工作区</strong>
+      <button id="refresh" type="button" title="重新读取（折回到只展开根目录）">刷新</button>
+      <button id="files-close" type="button" title="收起文件树">×</button>
+    </div>
+    <div id="tree" class="tree"></div>
+  </aside>
 </div>
 
 <script>
@@ -154,6 +207,9 @@
   var sessionBox = document.getElementById('session');
   var sideBox = document.getElementById('sessions');
   var meta = document.getElementById('meta');
+  var treeBox = document.getElementById('tree');
+  var treeRootLabel = document.getElementById('tree-root');
+  var refreshBtn = document.getElementById('refresh');
 
   var KEY = 'cordis.session';
   var session = localStorage.getItem(KEY) || ('web-' + Math.random().toString(36).slice(2, 8));
@@ -375,6 +431,113 @@
     });
   }
 
+  // ---------- 文件树 ----------
+
+  // 相对工作区根的路径：根是 "."，子级直接拼，服务端用同一套沙箱规则解析
+  function joinPath(dir, name) {
+    return dir === '.' ? name : dir + '/' + name;
+  }
+
+  function bytes(n) {
+    if (n < 1024) return n + 'B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + 'K';
+    return (n / 1048576).toFixed(1) + 'M';
+  }
+
+  function listFiles(path) {
+    return fetch('/files?path=' + encodeURIComponent(path)).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        return data;
+      });
+    });
+  }
+
+  // 交给系统文件管理器打开（访达里选中这一项）。路径仍由服务端沙箱校验，
+  // 页面只是把用户点的那一行原样报上去
+  function reveal(path) {
+    fetch('/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: path })
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        return data;
+      });
+    }).catch(function (e) {
+      note('打开失败：' + (e.message || e));
+    });
+  }
+
+  // 一行 = 一个条目。目录的展开态就是紧随其后的 .kids 容器：折叠只隐藏它，
+  // 已经读过的子级不会再请求一次（点刷新才会重读）
+  function treeRow(path, name, isDir, depth, sizeText) {
+    var row = el('div', 'node' + (isDir ? ' dir' : ''));
+    row.style.paddingLeft = (6 + depth * 12) + 'px';
+    row.title = path === '.' ? '工作区根' : path;
+    row.appendChild(el('span', 'tw', isDir ? '▸' : ''));
+    row.appendChild(el('span', 'nm', name));
+    if (sizeText) row.appendChild(el('span', 'sz', sizeText));
+
+    var go = el('button', 'go', '前往');
+    go.type = 'button';
+    go.title = '用系统文件管理器打开它所在的目录';
+    go.addEventListener('click', function (e) {
+      e.stopPropagation();   // 目录行点击是展开/折叠，别顺手触发
+      reveal(path);
+    });
+    row.appendChild(go);
+    return row;
+  }
+
+  function toggleDir(row, path, depth) {
+    var twist = row.querySelector('.tw');
+    var kids = row.nextElementSibling;
+    if (kids && kids.classList.contains('kids')) {
+      kids.hidden = !kids.hidden;
+      twist.textContent = kids.hidden ? '▸' : '▾';
+      return;
+    }
+    twist.textContent = '▾';
+    kids = el('div', 'kids');
+    kids.appendChild(el('div', 'hint', '读取中…'));
+    row.parentNode.insertBefore(kids, row.nextSibling);
+    listFiles(path).then(function (data) {
+      kids.innerHTML = '';
+      // 目录在前、同类按名字排；服务端只按名字排，这里补上“目录优先”的观感
+      var entries = (data.entries || []).slice().sort(function (a, b) {
+        if ((a.type === 'dir') !== (b.type === 'dir')) return a.type === 'dir' ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      if (!entries.length) {
+        kids.appendChild(el('div', 'hint', '空目录'));
+        return;
+      }
+      entries.forEach(function (entry) {
+        var childPath = joinPath(path, entry.name);
+        var isDir = entry.type === 'dir';
+        var child = treeRow(childPath, entry.name, isDir, depth + 1, isDir ? '' : bytes(entry.sizeBytes));
+        if (isDir) {
+          child.addEventListener('click', function () { toggleDir(child, childPath, depth + 1); });
+        }
+        kids.appendChild(child);
+      });
+    }).catch(function (e) {
+      kids.innerHTML = '';
+      kids.appendChild(el('div', 'hint', '读取失败：' + (e.message || e)));
+    });
+  }
+
+  // 默认只展开根：拿到根这一层就停，子目录一律折叠着等用户点
+  function loadTree() {
+    treeBox.innerHTML = '';
+    var row = treeRow('.', treeRootLabel.textContent + '/', true, 0);
+    row.addEventListener('click', function () { toggleDir(row, '.', 0); });
+    treeBox.appendChild(row);
+    toggleDir(row, '.', 0);
+  }
+
   // ---------- 会话切换 ----------
 
   function ago(ms) {
@@ -511,9 +674,11 @@
   }
 
   function loadHealth() {
-    fetch('/health').then(function (res) { return res.json(); }).then(function (h) {
+    return fetch('/health').then(function (res) { return res.json(); }).then(function (h) {
       meta.textContent = h.model + ' · ' + h.tools.length + ' 个工具 · 技能 ' + h.skills
         + ' · 写入 ' + h.write + ' · 浏览器 ' + h.browser;
+      // 根目录名当作文件树的标题；沙箱根是绝对路径，只要最后一截
+      if (h.root) treeRootLabel.textContent = h.root.replace(/\/+$/, '').split('/').pop() || h.root;
     }).catch(function () {
       meta.textContent = '服务未响应';
     });
@@ -561,7 +726,19 @@
     switchTo(sessionBox.value.trim() || session);
   });
 
-  loadHealth();
+  refreshBtn.addEventListener('click', loadTree);
+
+  // 窄屏：文件树是右侧抽屉，这颗按钮只管开关；宽屏它被 CSS 隐藏，点了也不影响
+  document.getElementById('files-toggle').addEventListener('click', function () {
+    document.body.classList.toggle('files-open');
+  });
+
+  document.getElementById('files-close').addEventListener('click', function () {
+    document.body.classList.remove('files-open');
+  });
+
+  // health 先回：文件树标题要用根目录名，所以拿到它之后再画
+  loadHealth().then(loadTree);
   loadSessions();
   loadHistory();
   input.focus();

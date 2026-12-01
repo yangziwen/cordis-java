@@ -110,6 +110,22 @@ public class FileSystemService extends Service {
         this.approval = approval == null ? ApprovalGate.denyAll() : approval;
     }
 
+    // ---------- 沙箱 ----------
+
+    /**
+     * 把调用方给的路径解析成工作区内的绝对路径（真实路径形态）。
+     *
+     * <p>只做沙箱校验与归一化，不读写内容：给需要把路径交给<b>外部程序</b>的宿主用，
+     * 例如网页右栏的「前往」按钮——让系统文件管理器打开该项所在的目录。越界、空串、
+     * 经符号链接逃逸一律抛 {@link IllegalArgumentException}，文案与工具层看到的一致。
+     *
+     * <p>与 {@link #listSync} 一样是阻塞调用，必须在 worker / HTTP 线程上执行。
+     */
+    public Path absoluteSync(String path) {
+        assertNotMainLoop("FileSystemService.absoluteSync");
+        return scope.resolve(path);
+    }
+
     // ---------- 读 ----------
 
     /** 列出目录内容（不递归），按名字排序 */

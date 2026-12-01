@@ -590,6 +590,8 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 | POST | `/stop` | `{"session":"..."}` → `{"session","stopping":true|false}` 打断该会话正在跑的一轮；被打断的那次请求以 `stopReason:CANCELLED` 收尾 |
 | POST | `/history` | `{"session":"..."}` → `{"session","count","messages":[{"role","content"}]}` 回放问答主干（qa=1，工具过程不返回） |
 | GET | `/sessions` | → `{"count","sessions":[{"id","title","createdAt","updatedAt","messages"}]}` 会话列表，最近活跃在前；`title` 取首条用户消息（压成一行、超 40 字截断） |
+| GET | `/files?path=素材` | → `{"path","entries":[{"name","type":"dir|file","sizeBytes"}]}` 列一层目录（不递归），`path` 省略即工作区根；走同一套沙箱，越界与不存在都回 400 |
+| POST | `/reveal` | `{"path":"素材/产品说明.md"}` → `{"path","target","opened":true}` 让系统文件管理器打开它所在的目录（访达 `open -R` 选中）；越界 400、不存在 404、没有图形界面 500 |
 
 SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（仅 `--debug`，每次模型调用前的历史文本量）、`tool_start`、`tool`（工具结果）、`final`、`error`。`final` 的 `stopReason` 有三个值：`ANSWERED`、`MAX_STEPS`、`CANCELLED`（被 `/stop` 打断，`answer` 为空）。
 
@@ -634,7 +636,7 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 3. **零协议转换**。浏览器手写 SSE 解析（`ReadableStream` 按 `\n\n` 切帧），与服务端帧格式一一对应；
    换成任何 HTTP 客户端都能复用同一套接口。
 
-功能分成左右两栏：
+功能分成三栏：
 
 - **左栏**是历史会话列表（`GET /sessions`），每项显示标题、消息数与相对时间，最近活跃的在前。
   标题不是另存的字段，而是**该会话第一条用户消息**——SQL 里用相关子查询取 `seq` 最小的 user 行，
@@ -642,6 +644,12 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
   代价是列表查询多做一次索引命中。列表在每轮对话结束（收到 `final`）和重置后自动刷新。
 - **右栏**是对话本身：头部摘要（模型与工具数）、对话流、输入框。工具调用折叠在 `<details>` 里，
   默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
+- **最右侧**是工作区文件树（`GET /files`，一次一层、不递归），默认只展开根目录，点目录才去读它的下一层，
+  读过的层折叠再展开不再请求；「刷新」折回只展开根并重读。列目录复用 `FileSystemService.listSync`，
+  所以树里的路径与 agent 能读到的范围一致——不会出现「树里有、模型读不到」。
+  悬停任一行会现出「前往」：`POST /reveal` 交给系统文件管理器打开它所在的目录（访达里选中该项）。
+  服务端先用同一套沙箱解析路径再 `open -R`，参数逐个传给 `ProcessBuilder`，所以这个按钮
+  既不会变成「用 HTTP 打开任意本地路径」的后门，也不会被文件名里的空格/引号注入。
 - **停止**：跑的时候「发送」旁边才出现红色的「停止」（平时不占位，避免一个永远点不动的按钮），
   点击即 `POST /stop`，按钮转「停止中…」等 `final` 帧收尾——界面不自己把这一轮收掉，因为
   服务端要等手上这次模型调用/工具执行跑完才停，自说自话地关掉会掩盖真实状态。
@@ -653,7 +661,7 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 （悬停或键盘聚焦时出现，触屏下常显）删掉该会话的全部历史，删的若是当前会话会自动换成一个新 id；
 底部的「重置」等价于删除当前会话但保留 id。两者都走 `POST /reset`，确认框在前端拦一道。
 会话 id 存 `localStorage`（`cordis.session`），与命令行共用同一个 id 时打开页面会自动回放问答主干。
-窄屏（≤720px）左栏退化成可横向滚动的条，不占高度。
+窄屏（≤960px）文件树收成右侧抽屉，由头部「文件」按钮唤起、抽屉内 `×` 收起；≤720px 左栏退化成可横向滚动的条，不占高度。
 
 已知取舍：页面不做 Markdown 渲染（纯 `textContent`，避免引入解析器与 XSS 面）；模型输出若含
 `**粗体**` 会原样显示。需要富文本时可以换成流式 Markdown 库，但那已不属于「最小网页外壳」的范围。

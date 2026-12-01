@@ -5,19 +5,23 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -54,7 +58,9 @@ import cordis.core.Context;
 import cordis.core.Disposable;
 import cordis.core.Fiber;
 import cordis.fs.ApprovalGate;
+import cordis.fs.FileEntry;
 import cordis.fs.FileSystemPlugin;
+import cordis.fs.FileSystemService;
 import cordis.http.HttpAccessPolicy;
 import cordis.http.HttpPlugin;
 import cordis.skill.SkillPlugin;
@@ -176,6 +182,9 @@ public final class AgentServer implements AutoCloseable {
     private static final int MAX_REQUEST_BYTES = 1 << 20;
 
     private static final int HTTP_THREADS = 16;
+
+    /** `/reveal` 等子进程的上限：它占着一个 HTTP 线程，不能无限等 */
+    private static final int REVEAL_TIMEOUT_SECONDS = 5;
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -322,6 +331,8 @@ public final class AgentServer implements AutoCloseable {
             http.createContext("/stop", this::handleStop);
             http.createContext("/history", this::handleHistory);
             http.createContext("/sessions", this::handleSessions);
+            http.createContext("/files", this::handleFiles);
+            http.createContext("/reveal", this::handleReveal);
             http.setExecutor(Executors.newFixedThreadPool(HTTP_THREADS, r -> {
                 Thread thread = new Thread(r, "agent-server-http");
                 thread.setDaemon(true);
@@ -634,6 +645,166 @@ public final class AgentServer implements AutoCloseable {
         {
             LOG.warn("sessions failed", e);
             writeError(exchange, 500, messageOf(e));
+        }
+    }
+
+    /**
+     * 工作区目录树的数据源：网页右栏展开一层就请求一次，<b>不递归</b>。
+     *
+     * <p>走 {@link FileSystemService#listSync} 而不是自己扫盘，是为了让页面看到的
+     * 范围与 agent 能碰到的范围完全一致——沙箱越界只接受相对工作区根的路径，
+     * 条目上限、排序也复用同一套实现。右栏若另写一套列目录逻辑，很容易出现
+     * “树里有、模型读不到”的错觉。
+     *
+     * <p>路径用 query 传（{@code /files?path=素材}），空或 {@code .} 表示工作区根。
+     */
+    private void handleFiles(HttpExchange exchange)
+    {
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod()))
+        {
+            writeError(exchange, 405, "use GET");
+            return;
+        }
+        try
+        {
+            FileSystemService fs = ctx == null ? null : ctx.get("filesystem");
+            if (fs == null)
+            {
+                writeError(exchange, 400, "filesystem is not enabled");
+                return;
+            }
+            String path = queryParam(exchange, "path");
+            if (path.isEmpty())
+            {
+                path = ".";
+            }
+            List<FileEntry> entries = fs.listSync(path);
+            ObjectNode body = JSON.createObjectNode();
+            body.put("path", path);
+            ArrayNode items = body.putArray("entries");
+            for (FileEntry entry : entries)
+            {
+                ObjectNode item = items.addObject();
+                item.put("name", entry.name);
+                item.put("type", entry.directory ? "dir" : "file");
+                item.put("sizeBytes", entry.sizeBytes);
+            }
+            write(exchange, 200, JSON.writeValueAsBytes(body));
+        } catch (IllegalArgumentException e)
+        {
+            // 点到一个刚被删掉/越界的目录是正常操作，不该刷 WARN
+            writeError(exchange, 400, messageOf(e));
+        } catch (Exception e)
+        {
+            LOG.warn("files failed", e);
+            writeError(exchange, 500, messageOf(e));
+        }
+    }
+
+    /**
+     * 把工作区里的一项交给操作系统的文件管理器（访达/资源管理器）打开：文件与目录
+     * 都是「在所在目录里选中它」，与「在访达中显示」同一个动作。
+     *
+     * <p>沙箱是硬边界：路径先经 {@link FileSystemService#absoluteSync} 解析，越界一律
+     * 400——这个端点不会变成「用 HTTP 打开任意本地路径」的后门。命令用
+     * {@link ProcessBuilder} 逐参数传，不拼 shell 字符串，路径里的空格、引号都只是
+     * 参数的一部分。
+     *
+     * <p>服务端跑在没有图形界面的机器上（容器、SSH）时命令必然失败：这里如实回 500
+     * 并带上子进程的输出，假装成功比报错更糟。
+     */
+    private void handleReveal(HttpExchange exchange)
+    {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod()))
+        {
+            writeError(exchange, 405, "use POST");
+            return;
+        }
+        try
+        {
+            JsonNode request = JSON.readTree(readBody(exchange));
+            String path = text(request, "path");
+            if (path.isEmpty())
+            {
+                path = ".";
+            }
+            FileSystemService fs = ctx == null ? null : ctx.get("filesystem");
+            if (fs == null)
+            {
+                writeError(exchange, 400, "filesystem is not enabled");
+                return;
+            }
+            Path target = fs.absoluteSync(path);
+            if (!Files.exists(target))
+            {
+                writeError(exchange, 404, "no such path: " + path);
+                return;
+            }
+            revealInFileManager(target);
+            ObjectNode body = JSON.createObjectNode();
+            body.put("path", path);
+            body.put("target", target.toString());
+            body.put("opened", true);
+            write(exchange, 200, JSON.writeValueAsBytes(body));
+        } catch (IllegalArgumentException e)
+        {
+            // 越界/空路径是客户端传错，不是服务端故障
+            writeError(exchange, 400, messageOf(e));
+        } catch (Exception e)
+        {
+            LOG.warn("reveal failed", e);
+            writeError(exchange, 500, messageOf(e));
+        }
+    }
+
+    /**
+     * 各平台「在文件管理器里显示这一项」：macOS 用 {@code open -R}，Windows 用
+     * {@code explorer /select,}，其余（Linux）没有统一的「选中」语义，退化成打开
+     * 所在目录。
+     *
+     * <p>等命令退出（最多 {@value #REVEAL_TIMEOUT_SECONDS} 秒）而不是只 start：
+     * 没有图形界面时失败原因在子进程输出里，丢了就只剩下一个悬空的 200。
+     */
+    private static void revealInFileManager(Path target) throws Exception
+    {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        Path dir = Files.isDirectory(target) ? target : target.getParent();
+        List<String> command;
+        if (os.contains("mac"))
+        {
+            command = Arrays.asList("open", "-R", target.toString());
+        } else if (os.contains("win"))
+        {
+            command = Arrays.asList("explorer", "/select," + target);
+        } else if (dir != null)
+        {
+            command = Arrays.asList("xdg-open", dir.toString());
+        } else
+        {
+            throw new IllegalStateException("cannot locate parent of " + target);
+        }
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (InputStream in = process.getInputStream())
+        {
+            byte[] buffer = new byte[1024];
+            int read;
+            while ((read = in.read(buffer)) > 0 && output.size() < 4096)
+            {
+                output.write(buffer, 0, read);
+            }
+        }
+        if (!process.waitFor(REVEAL_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        {
+            process.destroyForcibly();
+            throw new IllegalStateException("超时：" + String.join(" ", command));
+        }
+        int code = process.exitValue();
+        if (code != 0)
+        {
+            String detail = new String(output.toByteArray(), StandardCharsets.UTF_8).trim();
+            throw new IllegalStateException(command.get(0) + " 退出码 " + code
+                    + (detail.isEmpty() ? "" : "：" + detail));
         }
     }
 
@@ -1055,6 +1226,28 @@ public final class AgentServer implements AutoCloseable {
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         return value == null || value.isNull() ? "" : value.asText("").trim();
+    }
+
+    /** 取 query 参数（已 URL 解码）；缺失或非法编码都当空串，调用方自己定默认值 */
+    private static String queryParam(HttpExchange exchange, String name) {
+        String query = exchange.getRequestURI().getQuery();
+        if (query == null || query.isEmpty()) {
+            return "";
+        }
+        for (String pair : query.split("&")) {
+            int cut = pair.indexOf('=');
+            String key = cut < 0 ? pair : pair.substring(0, cut);
+            if (!name.equals(key)) {
+                continue;
+            }
+            String raw = cut < 0 ? "" : pair.substring(cut + 1);
+            try {
+                return URLDecoder.decode(raw, "UTF-8").trim();
+            } catch (Exception e) {
+                return "";
+            }
+        }
+        return "";
     }
 
     private static String brief(String text, int max) {

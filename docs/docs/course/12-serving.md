@@ -36,6 +36,8 @@ if (config.browser())            { /* BrowserPlugin + BrowserTools */ }
 | POST | `/reset` | 删除该会话的库内历史与内存缓存 |
 | POST | `/stop` | 打断该会话正在跑的一轮（`stopping:false` = 当时没在跑） |
 | POST | `/history` | 回放问答主干（qa=1） |
+| GET | `/files?path=...` | 列一层目录（不递归），供网页右侧文件树按需展开 |
+| POST | `/reveal` | 交给系统文件管理器打开该项所在的目录（访达 `open -R`）；路径先过同一套沙箱 |
 
 `/health` 值得单独说：它把**安全状态**和**能力状态**都暴露出来了。
 
