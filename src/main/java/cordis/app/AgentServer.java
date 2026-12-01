@@ -1,6 +1,7 @@
 package cordis.app;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -172,6 +173,9 @@ public final class AgentServer implements AutoCloseable {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** 网页控制台的 classpath 位置；页面是单文件，读到内存后不再重复读盘 */
+    private static final String WEB_PAGE = "/web/index.html";
+
     private static final String BASE_SYSTEM =
             "你可以调用工具。system 里如果有技能清单，遇到匹配的任务必须先 use_skill"
                     + " 加载该技能的正文，再严格按正文的指引操作；不得仅凭清单里的描述直接动手。"
@@ -195,6 +199,9 @@ public final class AgentServer implements AutoCloseable {
     private MemoryService memory;
 
     private final CountDownLatch stopped = new CountDownLatch(1);
+
+    /** 网页控制台字节；首次请求时从 classpath 读入，之后复用 */
+    private volatile byte[] webBytes;
 
     private Context ctx;
 
@@ -293,6 +300,8 @@ public final class AgentServer implements AutoCloseable {
             }
 
             http = HttpServer.create(new InetSocketAddress(config.host(), config.port()), 0);
+            // 根上下文兜住所有未匹配路径，handleIndex 只认 "/" 与 "/index.html"
+            http.createContext("/", this::handleIndex);
             http.createContext("/health", this::handleHealth);
             http.createContext("/chat", this::handleChat);
             http.createContext("/reset", this::handleReset);
@@ -350,6 +359,72 @@ public final class AgentServer implements AutoCloseable {
     }
 
     // ---------- HTTP ----------
+
+    /**
+     * 网页控制台入口：和 API 同源，页面直接用相对路径打 /chat、/health，
+     * 因此不需要给静态服务单独配 CORS，也不需要前端构建链路。
+     *
+     * <p>根上下文会兜住全部未匹配路径，所以这里必须自己收敛：
+     * 只要 {@code /} 与 {@code /index.html}，其余回 404，免得随便一个
+     * 路径都吐 HTML（扫路径的工具容易误判成站点）。
+     */
+    private void handleIndex(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getPath();
+        if (!"/".equals(path) && !"/index.html".equals(path))
+        {
+            writeError(exchange, 404, "no such resource: " + path);
+            return;
+        }
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod()))
+        {
+            writeError(exchange, 405, "use GET");
+            return;
+        }
+        byte[] page = webPage();
+        if (page == null)
+        {
+            writeError(exchange, 500, "classpath resource " + WEB_PAGE + " is missing");
+            return;
+        }
+        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        exchange.sendResponseHeaders(200, page.length);
+        try (OutputStream out = exchange.getResponseBody())
+        {
+            out.write(page);
+        }
+    }
+
+    /** 读页面字节；为空说明打包时漏了资源，返回 null 让调用方回 500 而不是空页面 */
+    private byte[] webPage() {
+        byte[] cached = webBytes;
+        if (cached != null)
+        {
+            return cached;
+        }
+        InputStream in = AgentServer.class.getResourceAsStream(WEB_PAGE);
+        if (in == null)
+        {
+            LOG.warn("web page missing: {}", WEB_PAGE);
+            return null;
+        }
+        try (InputStream stream = in)
+        {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = stream.read(buffer)) > 0)
+            {
+                out.write(buffer, 0, read);
+            }
+            webBytes = out.toByteArray();
+            return webBytes;
+        } catch (Exception e)
+        {
+            LOG.warn("web page unreadable: {}", WEB_PAGE, e);
+            return null;
+        }
+    }
 
     private void handleHealth(HttpExchange exchange) {
         try {
@@ -928,6 +1003,9 @@ System.out.println("[agent-server] debug: " + (server.config.debug()
                     + "/<名字>/SKILL.md，重启后出现在 system 清单里");
         }
         System.out.println();
+        System.out.println("网页控制台： http://" + browseHost(server.config.host()) + ":"
+                + server.port() + "/");
+        System.out.println();
         System.out.println("试试：");
         System.out.println("  java -cp target/classes:$(cat /tmp/cp.txt) cordis.app.AgentCli");
         System.out.println("  或 curl -s -X POST http://" + server.config.host() + ":"
@@ -935,6 +1013,15 @@ System.out.println("[agent-server] debug: " + (server.config.debug()
         System.out.println("       -H 'Content-Type: application/json' \\");
         System.out.println("       -d '{\"message\":\"看一下工作区有哪些文件\"}'");
         System.out.println("Ctrl-C 退出");
+    }
+
+    /** 监听 0.0.0.0 / :: 时打印回环地址——通配地址点不进浏览器 */
+    private static String browseHost(String host) {
+        if ("0.0.0.0".equals(host) || "::".equals(host) || "[::]".equals(host))
+        {
+            return "127.0.0.1";
+        }
+        return host;
     }
 
     private static void printUsage() {

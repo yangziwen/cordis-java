@@ -148,6 +148,9 @@ java -jar target/cordis-java.jar cli   # 默认使用 SSE，逐轮输出
 java -cp "$CP" cordis.app.AgentCli
 ```
 
+也可以直接用浏览器：服务起来后打开 `http://127.0.0.1:8787/`，就是同一个 agent 的网页控制台
+（页面由服务自身提供，无前端构建、无 CORS；详见「网页控制台」一节）。
+
 也可直接使用 curl：
 
 ```bash
@@ -545,6 +548,7 @@ java -cp "$CP" cordis.app.AgentServer [选项]
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| GET | `/` | 网页控制台（单文件 HTML，与 API 同源；classpath 资源 `web/index.html`） |
 | GET | `/health` | 模型、记忆文件（`memory` 字段）、可见工具、技能数、写入策略、会话数、`http`/`httpScope`、`browser`/`browserScope`/`browserPages` |
 | POST | `/chat` | `{"session":"可选","message":"...","stream":false}` → `{"session","answer","stopReason","steps","toolCalls","elapsedMs","events"}` |
 | POST | `/chat` | 加 `"stream":true` 或 `Accept: text/event-stream` → 逐帧 `data: {"type":...}` |
@@ -565,6 +569,26 @@ java -cp "$CP" cordis.app.AgentCli [url] [--no-stream] [--session id] [--resume]
 
 默认读取 SSE 并逐帧输出；`--no-stream` 回退为一次性 JSON；`--session` 显式指定会话；
 `--resume` 续用上次保存的会话 id；内置 `/help` `/health` `/history` `/reset` `/exit`。
+
+### 网页控制台
+
+命令行交互不适合演示与长文阅读，而服务端已经把 `/chat`（SSE）、`/health`、`/reset`、
+`/history` 都备好了——**再加一个前端工程是浪费**。这里只做了一页：
+`src/main/resources/web/index.html`，单文件、零依赖、零构建，由 `AgentServer` 在根路径直接吐出。
+
+它带来三个结构性好处：
+
+1. **同源**。页面用相对路径打 `/chat`，不需要 CORS、不需要反向代理，也不用额外进程。
+2. **无构建链路**。没有 npm、没有打包产物；改一行样式重新编译即生效，`jar` 里就是最终产物。
+3. **零协议转换**。浏览器手写 SSE 解析（`ReadableStream` 按 `\n\n` 切帧），与服务端帧格式一一对应；
+   换成任何 HTTP 客户端都能复用同一套接口。
+
+功能区分为：头部（模型与工具数、会话 id、重置）、对话流（过程与终答分开渲染）、输入框。
+工具调用折叠在 `<details>` 里，默认只显示工具名；一轮结束的页脚给出停止原因、轮数、工具次数与耗时。
+会话 id 存 `localStorage`，与命令行共用同一个 id 时打开页面会自动回放问答主干。
+
+已知取舍：页面不做 Markdown 渲染（纯 `textContent`，避免引入解析器与 XSS 面）；模型输出若含
+`**粗体**` 会原样显示。需要富文本时可以换成流式 Markdown 库，但那已不属于「最小网页外壳」的范围。
 
 ---
 

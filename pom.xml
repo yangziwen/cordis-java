@@ -6,7 +6,7 @@
 
     <groupId>io.github.yangziwen</groupId>
     <artifactId>cordis-java</artifactId>
-    <version>1.0.0</version>
+    <version>1.0.1-SNAPSHOT</version>
     <packaging>jar</packaging>
 
     <name>cordis-java</name>
@@ -198,8 +198,8 @@
                 为什么需要这一步：shade 用的是 outputFile 模式（产出固定名、不接管主
                 artifact），产出的 jar 不在 Maven 的 artifact 列表里，install / deploy
                 只会传瘦 jar。attach 之后同一个 GAV 下同时有：
-                  cordis-java-1.0.0.jar      ← 主 artifact，瘦 jar（被其他工程依赖）
-                  cordis-java-1.0.0-fat.jar  ← 附件，可直接 java -jar 运行
+                  cordis-java-1.0.1-SNAPSHOT.jar      ← 主 artifact，瘦 jar（被其他工程依赖）
+                  cordis-java-1.0.1-SNAPSHOT-fat.jar  ← 附件，可直接 java -jar 运行
                 引用方要用胖包时显式写 <classifier>fat</classifier>，不会误把胖包当依赖。
 
                 顺序有讲究：必须声明在 shade 之后。两者都绑在 package 阶段，同阶段内
