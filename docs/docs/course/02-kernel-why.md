@@ -125,7 +125,7 @@ flowchart LR
 
 ### 装配全过程：一次 `use()` 最终落在哪里
 
-把上面几节串起来看：`Component` 是定义，`Runtime` 是档案，`Fiber` 是实例，`Service` 是实例对外发布的具名能力，`Context` 把它们串成一棵可继承的树，而这个树上的启停由依赖关系驱动。下面 13 步取自 `LifecycleDemo` 里 database / server 那一对插件，每一步都对应源码里的一次状态迁移。
+把上面几节串起来看：`Component` 是定义，`Runtime` 是档案，`Fiber` 是实例，`Service` 是实例对外发布的具名能力，`Context` 把它们串成一棵可继承的树，而这个树上的启停由依赖关系驱动。下面 14 步取自 `LifecycleDemo` 里 database / server 那一对插件，每一步都对应源码里的一次状态迁移。
 
 <iframe src="../diagrams/plugin-assembly-flow.html" title="插件装配与依赖驱动的启停" width="100%" height="670" style="border:1px solid #e1e4e8;border-radius:8px" loading="lazy"></iframe>
 
@@ -135,17 +135,18 @@ flowchart LR
 | --- | --- |
 | 1 | `Context.root()` 建根上下文，同时自带一根 `ACTIVE` 的 root fiber；它 `runtime == null`，所以 `dispose()` 对它无效 |
 | 2 | `registry.use(DATABASE)`：组件第一次被 use 时才用 `computeIfAbsent` 建出 `Runtime` 档案 |
-| 3 | `use()` 立刻派生 `ctx = caller.extend()` 并构造 fiber，状态是 `PENDING`——构造只碰自己的新上下文，因此可以在任意线程完成并同步返回 |
-| 4 | `fiber.register()` 把整根插件的生命周期登记为 root fiber 的一个 effect，label 为 `registry.use(name)`：插件的存续从此是父 fiber 的 effect |
+| 3 | `use()` 立刻派生 `ctx = caller.extend()`（`ctx.parent` 直接指向 root ctx，不经过 fiber）并构造 fiber，状态是 `PENDING`——构造只碰自己的新上下文，因此可以在任意线程完成并同步返回 |
+| 4 | `fiber.register()` 把整根插件的生命周期登记为 root fiber 的一个 effect，label 为 `registry.use(name)`，落在 root fiber 的 `disposables` 里：插件的存续从此是父 fiber 的一项 effect |
 | 5 | `refresh()` 发现 `inject` 为空，直接 `reload()`：状态转 `LOADING`，随即执行 `apply` |
 | 6 | `apply` 里 `new DatabaseService(ctx, …)`，构造器调用 `ctx.provide("database", s)`：写 store、记进 `provisions`，并给根上下文登记默认 isolate 标签 |
 | 7 | 提供者此刻还不是 `ACTIVE`，`provide` 的广播推迟一拍（`executeLater`）；转 `ACTIVE` 后才对每个 provision 调 `onServiceChanged`。`Context.get` 也只认 `ACTIVE` 的提供者 |
 | 8 | `use(SERVER, {database})`：档案、fiber、effect 全部就位，但 `inject` 判否，fiber 停在 `PENDING`——装配顺序因此无所谓 |
 | 9 | 依赖就绪的判定就是 `ctx.get(name) != null`：标签沿父链解析命中、提供者 `ACTIVE`、`applicable` 放行，三条同时成立才 `reload` |
-| 10 | `dbFiber.dispose()` 投递到主循环 → `markDisposed` → `unload`：先逆序跑完 effect，再 `releaseProvisions` 撤销服务 |
-| 11 | 撤销服务触发 `onServiceChanged`，`inject` 里含 `database` 的 fiber 被逐个唤醒；fiber #2 的 `refresh()` 判否，于是卸载回 `PENDING`——不是 `DISPOSED`，所以它还能自己回来 |
-| 12 | `registry.retire(fiber)`：档案里最后一根 fiber 消失，整个 `Runtime` 从 `internal` 注销。级联销毁的 fiber 也必须走到这里，否则档案永久泄漏 |
-| 13 | 重新 `use(DATABASE)`：新 fiber #3、新服务实例，广播再次触发，server 自动回到 `ACTIVE`——重新装配的代码只有一行 |
+| 10 | `apply` 返回后 fiber #2 转 `ACTIVE`，`apply` 里用 `ctx.on` 注册的监听器记进本 fiber 的 `disposables`，两根 fiber 此时都处于 `ACTIVE` |
+| 11 | `dbFiber.dispose()` 投递到主循环 → `markDisposed` → `unload`：先逆序跑完 effect，再 `releaseProvisions` 撤销服务 |
+| 12 | 撤销服务触发 `onServiceChanged`，`inject` 里含 `database` 的 fiber 被逐个唤醒；fiber #2 的 `refresh()` 判否，于是卸载回 `PENDING`、监听器随之撤销——不是 `DISPOSED`，所以它还能自己回来 |
+| 13 | `registry.retire(fiber)`：档案里最后一根 fiber 消失，整个 `Runtime` 从 `internal` 注销。级联销毁的 fiber 也必须走到这里，否则档案永久泄漏 |
+| 14 | 重新 `use(DATABASE)`：新 fiber #3、新服务实例，广播再次触发，server 自动回到 `ACTIVE`——重新装配的代码只有一行 |
 
 概括成一句：**插件声明"我需要什么"，内核负责"什么时候能跑、什么时候必须停"，而所有迁移都发生在主循环这一条线程上，所以整个状态机不需要任何锁。**
 

@@ -36,6 +36,9 @@
   .edge { font-size: 9.5px; }
   .chip { font-size: 9px; }
   [data-s] { transition: opacity .25s ease; }
+  /* 本步新增：新元素只染描边，已有元素里新增的文字才染字色 */
+  .hl rect, .hl line, .hl path { stroke: var(--danger) !important; }
+  .hlt, .hlt text { fill: var(--danger) !important; }
   @media (prefers-reduced-motion: reduce) { [data-s] { transition: none; } }
   .bar { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
   button {
@@ -59,93 +62,114 @@
   <text id="cap" x="440" y="22" text-anchor="middle" font-size="13" fill="var(--fg2)"></text>
   <text id="src" class="mono" x="440" y="40" text-anchor="middle" font-size="10.5" fill="var(--fg3)"></text>
 
-  <text class="tag" x="36" y="66" data-s="2-13">定义层</text>
+  <text class="tag" x="36" y="66" data-s="2-14">定义层</text>
   <text class="tag" x="36" y="142">装配层</text>
-  <text class="tag" x="600" y="266" data-s="6-13">服务层</text>
+  <text class="tag" x="600" y="266" data-s="6-14">服务层</text>
 
   <!-- ===== 定义层：Component ===== -->
-  <g data-s="2-13">
+  <g data-s="2-14">
     <rect x="36" y="74" width="190" height="46" rx="9" fill="none" stroke="var(--fg3)" stroke-width="1.2" stroke-dasharray="5 3"/>
     <text class="mono lbl" x="48" y="94">Component DATABASE</text>
     <text class="mono sm" x="48" y="110">name = "database"</text>
   </g>
-  <g data-s="8-13">
+  <g data-s="8-14">
     <rect x="242" y="74" width="190" height="46" rx="9" fill="none" stroke="var(--fg3)" stroke-width="1.2" stroke-dasharray="5 3"/>
     <text class="mono lbl" x="254" y="94">Component SERVER</text>
     <text class="mono sm" x="254" y="110">inject = { database }</text>
   </g>
-  <g data-s="2-13">
+  <g data-s="2-14">
     <text class="sm" x="452" y="94">定义是静态的、无状态的</text>
     <text class="sm" x="452" y="110">同一份定义可以被 use 多次</text>
   </g>
 
   <!-- ===== 装配层：Registry / Runtime ===== -->
-  <g data-s="1-13">
+  <g data-s="1-14">
     <rect x="36" y="150" width="392" height="88" rx="11" fill="none" stroke="var(--rt)" stroke-width="1.3"/>
     <text class="mono sec" x="50" y="170" fill="var(--rt)">Registry</text>
     <text class="mono sm" x="112" y="170">internal: Component → Runtime</text>
   </g>
 
-  <g data-s="2-13">
-    <rect x="50" y="180" width="364" height="24" rx="6" fill="var(--rtbg)" stroke="var(--rt)" stroke-width="1" data-s="2-11,13"/>
-    <rect x="50" y="180" width="364" height="24" rx="6" fill="none" stroke="var(--line)" stroke-width="1" stroke-dasharray="5 3" data-s="12"/>
-    <text class="mono sm" x="60" y="196" data-s="2-11,13">Runtime(database)    callback = DATABASE</text>
-    <text class="mono sm" x="60" y="196" data-s="12" fill="var(--fg3)">Runtime(database)    已注销</text>
+  <g data-s="2-14">
+    <rect x="50" y="180" width="364" height="24" rx="6" fill="var(--rtbg)" stroke="var(--rt)" stroke-width="1" data-s="2-12,14"/>
+    <rect x="50" y="180" width="364" height="24" rx="6" fill="none" stroke="var(--line)" stroke-width="1" stroke-dasharray="5 3" data-s="13"/>
+    <text class="mono sm" x="60" y="196" data-s="2-12,14">Runtime(database)    callback = DATABASE</text>
+    <text class="mono sm" x="60" y="196" data-s="13" fill="var(--fg3)">Runtime(database)    已注销</text>
   </g>
 
-  <g data-s="8-13">
+  <g data-s="8-14">
     <rect x="50" y="208" width="364" height="24" rx="6" fill="var(--rtbg)" stroke="var(--rt)" stroke-width="1"/>
     <text class="mono sm" x="60" y="224">Runtime(server)      callback = SERVER</text>
   </g>
 
   <!-- ===== root 上下文 ===== -->
-  <g data-s="1-13">
-    <rect x="36" y="274" width="272" height="170" rx="11" fill="none" stroke="var(--ctx)" stroke-width="1.4"/>
+  <g data-s="1-14">
+    <rect x="36" y="274" width="236" height="122" rx="11" fill="none" stroke="var(--ctx)" stroke-width="1.4"/>
     <text class="mono sec" x="50" y="294" fill="var(--ctx)">Context root</text>
     <text class="tag" x="140" y="294">根上下文，全树共享</text>
-    <line x1="50" y1="304" x2="294" y2="304" stroke="var(--line)" stroke-width=".7" opacity=".5"/>
-    <text class="mono lbl" x="50" y="322">fiber: root   ACTIVE</text>
-    <text class="sm" x="50" y="338">runtime == null，不可销毁</text>
-    <text class="mono lbl" x="50" y="358" fill="var(--fg2)">scheduler · events · registry</text>
+    <line x1="50" y1="304" x2="260" y2="304" stroke="var(--line)" stroke-width=".7" opacity=".5"/>
+    <text class="mono lbl" x="50" y="322" fill="var(--fg2)">scheduler · events · registry</text>
+    <text class="mono sm" x="50" y="340" fill="var(--fg3)">ctx.fiber → root fiber</text>
   </g>
 
-  <text class="mono lbl" x="50" y="378" fill="var(--fg2)" data-s="1-5,10-12">serviceStore {  }</text>
-  <text class="mono lbl" x="50" y="378" fill="var(--svc)" data-s="6-9,13">serviceStore { database → … }</text>
-  <text class="mono sm" x="50" y="398" data-s="6-13">isolate["database"] = ●</text>
-  <text class="sm" x="50" y="420" fill="var(--fg3)" data-s="4-13">每根插件 fiber 都是它的一个 effect</text>
+  <!-- ===== root fiber：单独一根，样式与插件 fiber 一致 ===== -->
+  <g data-s="1-14">
+    <line x1="154" y1="396" x2="154" y2="410" stroke="var(--fib)" stroke-width="1.3" marker-end="url(#ar)"/>
+    <rect x="36" y="410" width="236" height="84" rx="11" fill="var(--fabbg)" stroke="var(--fib)" stroke-width="1.4"/>
+    <text class="mono lbl" x="48" y="432">fiber root</text>
+    <text class="mono sm" x="48" y="452">runtime == null，dispose() 无效</text>
+    <rect x="170" y="419" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--svc)" stroke-width="1"/>
+    <text class="mono chip" x="208" y="432" text-anchor="middle" fill="var(--svc)">ACTIVE</text>
+  </g>
+
+  <!-- root fiber 的 disposables：每挂载一根子 fiber 就多一项 effect -->
+  <text class="mono sm" x="48" y="470" data-s="1-3">disposables: [  ]</text>
+  <text class="mono sm" x="48" y="470" data-s="4-7">disposables: [ use(database) ]</text>
+  <text class="mono sm" x="48" y="470" data-s="8-10">disposables: [ use(database),</text>
+  <text class="mono sm" x="96" y="486" data-s="8-10">use(server) ]</text>
+  <text class="mono sm" x="48" y="470" data-s="11-13">disposables: [ use(server) ]</text>
+  <text class="mono sm" x="48" y="470" data-s="14">disposables: [ use(server),</text>
+  <text class="mono sm" x="96" y="486" data-s="14">use(database) ]</text>
+
+  <text class="mono lbl" x="50" y="358" fill="var(--fg2)" data-s="1-5">serviceStore {  }</text>
+  <text class="mono lbl" x="50" y="358" fill="var(--fg2)" data-s="11-13">serviceStore {  }</text>
+  <text class="mono lbl" x="50" y="358" fill="var(--svc)" data-s="6-10,14">serviceStore { database → … }</text>
+  <text class="mono sm" x="50" y="376" data-s="6-14">isolate["database"] = ●</text>
+  <text class="sm" x="48" y="512" fill="var(--fg3)" data-s="4-14">每根插件 fiber 都是它的一个 effect</text>
 
   <!-- ===== fiber #1 / ctx ===== -->
-  <g data-s="2-12">
+  <g data-s="3-13">
     <rect x="330" y="274" width="200" height="96" rx="11" fill="var(--fabbg)" stroke="var(--fib)" stroke-width="1.4"/>
     <text class="mono lbl" x="342" y="294">fiber #1</text>
     <text class="mono sm" x="342" y="314">runtime: database</text>
     <text class="mono sm" x="342" y="330">inject: { }</text>
-    <text class="mono sm" x="342" y="346" data-s="6-9">provisions: [ database ]</text>
-    <text class="mono sm" x="342" y="346" data-s="2-5,10-12">provisions: [ ]</text>
+    <text class="mono sm" x="342" y="346" data-s="6-10">provisions: [ DatabaseService ]</text>
+    <text class="mono sm" x="342" y="346" data-s="2-5">provisions: [ ]</text>
+    <text class="mono sm" x="342" y="346" data-s="11-13">provisions: [ ]</text>
     <text class="mono sm" x="342" y="362">disposables: [  ]</text>
   </g>
   <g data-s="3-4">
     <rect x="444" y="282" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--fg3)" stroke-width="1"/>
     <text class="mono chip" x="482" y="295" text-anchor="middle" fill="var(--fg2)">PENDING</text>
   </g>
-  <g data-s="5">
+  <g data-s="5-6">
     <rect x="444" y="282" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--rt)" stroke-width="1"/>
     <text class="mono chip" x="482" y="295" text-anchor="middle" fill="var(--rt)">LOADING</text>
   </g>
-  <g data-s="6-9">
+  <text class="mono sm" x="540" y="290" data-s="5">refresh() → reload()</text>
+  <g data-s="7-10">
     <rect x="444" y="282" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--svc)" stroke-width="1"/>
     <text class="mono chip" x="482" y="295" text-anchor="middle" fill="var(--svc)">ACTIVE</text>
   </g>
-  <g data-s="10">
+  <g data-s="11">
     <rect x="444" y="282" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--rt)" stroke-width="1"/>
     <text class="mono chip" x="482" y="295" text-anchor="middle" fill="var(--rt)">UNLOADING</text>
   </g>
-  <g data-s="11-12">
+  <g data-s="12-13">
     <rect x="444" y="282" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--danger)" stroke-width="1"/>
     <text class="mono chip" x="482" y="295" text-anchor="middle" fill="var(--danger)">DISPOSED</text>
   </g>
 
-  <g data-s="3-12">
+  <g data-s="3-14">
     <line x1="430" y1="370" x2="430" y2="388" stroke="var(--fib)" stroke-width="1.3" marker-end="url(#ar)"/>
     <rect x="330" y="388" width="200" height="42" rx="10" fill="none" stroke="var(--ctx)" stroke-width="1.2"/>
     <text class="mono sm" x="342" y="406">Context · root.extend()</text>
@@ -153,13 +177,14 @@
   </g>
 
   <!-- ===== fiber #2 / ctx ===== -->
-  <g data-s="8-13">
+  <g data-s="8-14">
     <rect x="330" y="502" width="200" height="96" rx="11" fill="var(--fabbg)" stroke="var(--fib)" stroke-width="1.4"/>
     <text class="mono lbl" x="342" y="522">fiber #2</text>
     <text class="mono sm" x="342" y="542">runtime: server</text>
     <text class="mono sm" x="342" y="558">inject: { database }</text>
-    <text class="mono sm" x="342" y="574" data-s="10">disposables: [ listener ]</text>
-    <text class="mono sm" x="342" y="574" data-s="8-9,11-13">disposables: [  ]</text>
+    <text class="mono sm" x="342" y="574" data-s="10-11">disposables: [ listener ]</text>
+    <text class="mono sm" x="342" y="574" data-s="8-9">disposables: [  ]</text>
+    <text class="mono sm" x="342" y="574" data-s="12-14">disposables: [  ]</text>
     <text class="mono sm" x="342" y="590">provisions: [  ]</text>
   </g>
   <g data-s="8">
@@ -170,16 +195,20 @@
     <rect x="444" y="510" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--rt)" stroke-width="1"/>
     <text class="mono chip" x="482" y="523" text-anchor="middle" fill="var(--rt)">LOADING</text>
   </g>
-  <g data-s="10,13">
+  <g data-s="10-11">
     <rect x="444" y="510" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--svc)" stroke-width="1"/>
     <text class="mono chip" x="482" y="523" text-anchor="middle" fill="var(--svc)">ACTIVE</text>
   </g>
-  <g data-s="11-12">
+  <g data-s="14">
+    <rect x="444" y="510" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--svc)" stroke-width="1"/>
+    <text class="mono chip" x="482" y="523" text-anchor="middle" fill="var(--svc)">ACTIVE</text>
+  </g>
+  <g data-s="12-13">
     <rect x="444" y="510" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--fg3)" stroke-width="1"/>
     <text class="mono chip" x="482" y="523" text-anchor="middle" fill="var(--fg2)">PENDING</text>
   </g>
 
-  <g data-s="8-13">
+  <g data-s="8-14">
     <line x1="430" y1="598" x2="430" y2="616" stroke="var(--fib)" stroke-width="1.3" marker-end="url(#ar)"/>
     <rect x="330" y="616" width="200" height="42" rx="10" fill="none" stroke="var(--ctx)" stroke-width="1.2"/>
     <text class="mono sm" x="342" y="634">Context · root.extend()</text>
@@ -187,20 +216,20 @@
   </g>
 
   <!-- ===== Service ===== -->
-  <g data-s="6-9">
+  <g data-s="6-10">
     <rect x="600" y="274" width="236" height="86" rx="11" fill="var(--svcbg)" stroke="var(--svc)" stroke-width="1.4"/>
     <text class="mono sec" x="612" y="294" fill="var(--svc)">Service database</text>
     <text class="mono sm" x="612" y="312">DatabaseService(mysql://…)</text>
     <text class="mono sm" x="612" y="330">store key = isolate 标签</text>
     <text class="mono sm" x="612" y="348">provider: fiber #1 (ACTIVE)</text>
   </g>
-  <g data-s="10-12">
+  <g data-s="11-13">
     <rect x="600" y="274" width="236" height="86" rx="11" fill="none" stroke="var(--line)" stroke-width="1.2" stroke-dasharray="5 3"/>
     <text class="mono sec" x="612" y="294" fill="var(--fg3)">（已撤销）</text>
     <text class="mono sm" x="612" y="312" fill="var(--fg3)">unprovide → store 里删掉</text>
     <text class="mono sm" x="612" y="330" fill="var(--fg3)">ctx.get("database") 返回 null</text>
   </g>
-  <g data-s="13">
+  <g data-s="14">
     <rect x="600" y="274" width="236" height="86" rx="11" fill="var(--svcbg)" stroke="var(--svc)" stroke-width="1.4"/>
     <text class="mono sec" x="612" y="294" fill="var(--svc)">Service database</text>
     <text class="mono sm" x="612" y="312">DatabaseService(sqlite://…)</text>
@@ -208,63 +237,77 @@
     <text class="mono sm" x="612" y="348">provider: fiber #3 (ACTIVE)</text>
   </g>
 
-  <!-- ===== 关系线：ctx / effect / provide / inject ===== -->
+  <!-- ===== 关系线：ctx / parent / effect / provide / inject ===== -->
+
+  <!-- parent：子 ctx 的 parent 字段直接指向父 ctx，不经过 fiber -->
+  <g data-s="3-14">
+    <path d="M330 410 L316 410 L316 386 L274 386" fill="none" stroke="var(--ctx)" stroke-width="1.1" stroke-dasharray="4 3" opacity=".85" marker-end="url(#ar)"/>
+  </g>
+  <g data-s="8-14">
+    <path d="M330 636 L316 636 L316 410" fill="none" stroke="var(--ctx)" stroke-width="1.1" stroke-dasharray="4 3" opacity=".85"/>
+  </g>
 
   <!-- effect：插件的整个生命周期登记在 root fiber 上 -->
-  <g data-s="4-12">
-    <path d="M330 310 L316 310 L316 326 L310 326" fill="none" stroke="var(--fib)" stroke-width="1.2" marker-end="url(#ar)"/>
+  <g data-s="4-13">
+    <path d="M330 310 L304 310 L304 432 L274 432" fill="none" stroke="var(--fib)" stroke-width="1.2" marker-end="url(#ar)"/>
   </g>
-  <g data-s="8-13">
-    <path d="M330 538 L312 538 L312 336 L310 336" fill="none" stroke="var(--fib)" stroke-width="1.2" marker-end="url(#ar)"/>
+  <g data-s="8-14">
+    <path d="M330 538 L292 538 L292 446 L274 446" fill="none" stroke="var(--fib)" stroke-width="1.2" marker-end="url(#ar)"/>
   </g>
 
   <!-- provide：服务进 store -->
-  <g data-s="6-9">
+  <g data-s="6-10">
     <line x1="530" y1="300" x2="594" y2="300" stroke="var(--svc)" stroke-width="1.3" marker-end="url(#ar)"/>
     <text class="mono edge" x="562" y="294" text-anchor="middle" fill="var(--svc)">provide</text>
   </g>
-  <g data-s="10-12">
+  <g data-s="11-13">
     <line x1="530" y1="300" x2="594" y2="300" stroke="var(--fg3)" stroke-width="1.1" stroke-dasharray="4 3" marker-end="url(#ar)"/>
     <text class="mono edge" x="562" y="294" text-anchor="middle" fill="var(--fg3)">撤销</text>
   </g>
-  <g data-s="13">
+  <g data-s="14">
     <line x1="530" y1="300" x2="594" y2="300" stroke="var(--svc)" stroke-width="1.3" marker-end="url(#ar)"/>
     <text class="mono edge" x="562" y="294" text-anchor="middle" fill="var(--svc)">provide</text>
   </g>
 
   <!-- inject：依赖，缺席即卸载 -->
-  <g data-s="9-10,13">
+  <g data-s="9-11,14">
     <path d="M530 556 L566 556 L566 470 L700 470 L700 364" fill="none" stroke="var(--rt)" stroke-width="1.3" stroke-dasharray="5 3" marker-end="url(#ar)"/>
     <text class="mono edge" x="608" y="464" fill="var(--rt)">inject: database</text>
   </g>
-  <g data-s="11-12">
+  <g data-s="12-13">
     <path d="M530 556 L566 556 L566 470 L700 470 L700 364" fill="none" stroke="var(--fg3)" stroke-width="1.2" stroke-dasharray="4 3" opacity=".55"/>
     <text class="mono edge" x="608" y="464" fill="var(--danger)">依赖缺席 → 卸载</text>
     <text class="mono edge" x="560" y="500" fill="var(--danger)" font-size="13">✕</text>
   </g>
 
   <!-- fiber #3：重新 use 取代 #1 -->
-  <g data-s="13">
+  <g data-s="14">
     <rect x="330" y="274" width="200" height="96" rx="11" fill="var(--fabbg)" stroke="var(--fib)" stroke-width="1.4"/>
     <text class="mono lbl" x="342" y="294">fiber #3</text>
     <text class="mono sm" x="342" y="314">runtime: database</text>
     <text class="mono sm" x="342" y="330">inject: { }</text>
-    <text class="mono sm" x="342" y="346">provisions: [ database ]</text>
+    <text class="mono sm" x="342" y="346">provisions: [ DatabaseService ]</text>
     <text class="mono sm" x="342" y="362">disposables: [  ]</text>
     <rect x="444" y="282" width="76" height="18" rx="9" fill="var(--chipbg)" stroke="var(--svc)" stroke-width="1"/>
     <text class="mono chip" x="482" y="295" text-anchor="middle" fill="var(--svc)">ACTIVE</text>
   </g>
-  <g data-s="13">
+  <g data-s="14">
     <line x1="430" y1="370" x2="430" y2="388" stroke="var(--fib)" stroke-width="1.3" marker-end="url(#ar)"/>
-    <path d="M330 310 L316 310 L316 326 L310 326" fill="none" stroke="var(--fib)" stroke-width="1.2" marker-end="url(#ar)"/>
+    <path d="M330 310 L304 310 L304 432 L274 432" fill="none" stroke="var(--fib)" stroke-width="1.2" marker-end="url(#ar)"/>
   </g>
 
   <!-- ===== 图例 ===== -->
-  <line x1="36" y1="690" x2="70" y2="690" stroke="var(--fib)" stroke-width="1.3" marker-end="url(#ar)"/>
-  <text class="sm" x="78" y="694">effect / provide：持有与发布</text>
-  <line x1="290" y1="690" x2="324" y2="690" stroke="var(--rt)" stroke-width="1.3" stroke-dasharray="5 3" marker-end="url(#ar)"/>
-  <text class="sm" x="332" y="694">inject：依赖</text>
-  <text class="tag" x="620" y="694">所有状态迁移都在主循环线程上串行</text>
+  <line x1="36" y1="672" x2="70" y2="672" stroke="var(--ctx)" stroke-width="1.1" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+  <text class="sm" x="78" y="676">parent：子 ctx 直接持有父 ctx</text>
+  <text class="tag" x="290" y="676">所有状态迁移都在主循环线程上串行</text>
+
+  <line x1="36" y1="694" x2="70" y2="694" stroke="var(--fib)" stroke-width="1.3" marker-end="url(#ar)"/>
+  <text class="sm" x="78" y="698">effect / provide：持有与发布</text>
+  <line x1="290" y1="694" x2="324" y2="694" stroke="var(--rt)" stroke-width="1.3" stroke-dasharray="5 3" marker-end="url(#ar)"/>
+  <text class="sm" x="332" y="698">inject：依赖</text>
+  <rect x="436" y="686" width="9" height="9" rx="2" fill="none" stroke="var(--danger)" stroke-width="1.6"/>
+  <text class="sm" x="452" y="698">新元素</text>
+  <text class="sm" x="500" y="698" fill="var(--danger)">新增文字</text>
 </svg>
 <div class="bar">
   <button id="prev" onclick="ptPrev()">上一步</button>
@@ -284,6 +327,7 @@ var CAPS = [
   'provide 时 fiber 尚未 ACTIVE，广播推迟一拍；转入 ACTIVE 后才通知依赖者',
   'use(SERVER, { database })：档案、fiber #2、effect 就位，但停在 PENDING 等依赖',
   'dependenciesSatisfied()：ctx.get("database") 命中且提供者 ACTIVE，于是 reload',
+  'apply 返回后 fiber #2 转 ACTIVE，apply 里注册的监听器记进 disposables',
   'dbFiber.dispose()：unload 逆序跑完 effect，再 releaseProvisions 撤销服务',
   'unprovide 触发 onServiceChanged，fiber #2 依赖缺失，后置卸载回 PENDING',
   'registry.retire(fiber #1)：档案里最后一根 fiber 消失，Runtime 一并注销',
@@ -300,6 +344,7 @@ var SRCS = [
   'Fiber.reload → state = ACTIVE → registry.onServiceChanged(每个 provision)',
   'Registry.use → fiber.register()；inject 非空 → refresh 判否 → 留在 PENDING',
   'Context.get → 提供者 fiber 必须是 ACTIVE → Service.applicable',
+  'Fiber.reload → state = ACTIVE；ctx.on 注册的 effect 记进 disposables',
   'Fiber.markDisposed → unload → disposeAll(逆序) → releaseProvisions',
   'Context.unprovide → onServiceChanged → Fiber.refresh → unload → PENDING',
   'Registry.retire → runtime.fibers.isEmpty() → internal.remove',
@@ -324,10 +369,45 @@ function inSpec(spec, s) {
   return false;
 }
 
+/** 取 data-s 中最小的步号，即该元素首次出现的时刻 */
+function minStep(spec) {
+  var parts = spec.split(',');
+  var min = 99;
+  for (var i = 0; i < parts.length; i++) {
+    var a = parseInt(parts[i].replace(/^\s+|\s+$/g, '').split('-')[0], 10);
+    if (!isNaN(a) && a < min) { min = a; }
+  }
+  return min;
+}
+
+/** 最近一层带 data-s 的祖先出现的步号；没有宿主时返回 99 */
+function hostStep(el) {
+  var p = el.parentNode;
+  while (p && p.getAttribute) {
+    var s = p.getAttribute('data-s');
+    if (s) { return minStep(s); }
+    p = p.parentNode;
+  }
+  return 99;
+}
+
 function ptRender() {
   var els = document.querySelectorAll('[data-s]');
   for (var i = 0; i < els.length; i++) {
-    els[i].style.opacity = inSpec(els[i].getAttribute('data-s'), step) ? '1' : '0';
+    var el = els[i];
+    var spec = el.getAttribute('data-s');
+    var vis = inSpec(spec, step);
+    el.style.opacity = vis ? '1' : '0';
+
+    // 第一步是初始态，不做高亮
+    var fresh = vis && step > 1 && minStep(spec) === step;
+    // 新元素（框、线、箭头）只染描边；纯文字组与旧元素里新增的文字才染字色
+    var tag = el.tagName.toLowerCase();
+    var isText = tag === 'text';
+    var hasShape = tag !== 'g' || !!el.querySelector('rect,line,path,polyline,circle,polygon');
+    var host = hostStep(el);
+    el.classList.toggle('hl', fresh && !isText && hasShape);
+    el.classList.toggle('hlt', fresh && (isText ? (host === 99 || host < step) : !hasShape));
   }
   document.getElementById('cap').textContent = CAPS[step - 1];
   document.getElementById('src').textContent = SRCS[step - 1];
