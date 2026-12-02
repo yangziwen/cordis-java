@@ -53,6 +53,44 @@ Promise<Disposable> p = offload(...)      // 在 worker 上建连
 | `allSettled` | 都等完，逐个报告成败 | 批量卸载、批量探活 |
 | `join` | **阻塞**等待 | 只给 main 与测试 |
 
+### 运行 Promise 编排的跨线程往返
+
+`then` 只在主循环内部做一次变换；真正需要跨线程时用 `thenAsync`——它的映射函数返回一个新的 Promise，本链等它结算后才继续。一次"主循环 → worker → 主循环"的完整往返：
+
+```java
+Deferred<String> d = scheduler.defer();                                       // 生产方持有
+Promise<String> p1 = d.promise();                                             // 消费方只读视图
+Promise<Integer> p2 = p1.then(sql -> sql.length());                           // A：主循环
+Promise<String> p3 = p2.thenAsync(n -> scheduler.offload(() -> "rows=" + n)); // b：主循环提交
+Promise<String> p4 = p3.then(r -> "<" + r + ">");                             // C：主循环
+scheduler.offload(() -> {                                                     // 生产方：worker
+    d.resolve("select 1");
+    return null;
+});
+```
+
+点着下面的按钮走一遍，每一步都对应源码里的一次状态迁移：
+
+<iframe src="../diagrams/promise-thenasync-flow.html" title="Promise 编排的线程间往返" width="100%" height="800" style="border:1px solid #e1e4e8;border-radius:8px" loading="lazy"></iframe>
+
+同一段代码的实跑轨迹（`[pr]` / `[A ]` / `[b ]` / `[wk]` / `[C ]` 前缀后面是线程名）：
+
+```text
+[pr] cordis-worker     d.resolve
+[A ] cordis-main-loop  sql=select 1
+[b ] cordis-main-loop  n=8
+[wk] cordis-worker     阻塞查询
+[C ] cordis-main-loop  r=rows=8
+```
+
+三件事值得记住：
+
+- **`resolve` 只入队一条任务**。worker 上的 `d.resolve` 不跑任何回调，它把 `complete(p1)` 排进主循环队列后立刻返回，`d.resolve` 与 `[A ]` 之间隔着一次队列往返。
+- **前半条链在同一个 tick 里展开**。`complete(p1)` 取出 `listeners` 逐个执行；A 返回后 `p2.fulfill` 虽然也是"投递"，但此时已在主循环，`execute` 直接内联，于是包装、`b(v2)`、`offload` 一路跑完，中间没有新的队列往返。代价是调用栈变深——链越长，展开越深。
+- **`offload` 的回程才是一次真正的跨线程边界**。`deferred.resolve(v3)` 发生在 worker 上，主循环要等下一次取任务才会跑 `[C ]`。
+
+最后一步是链尾的收尾：`C` 返回 `v4` → `p4.fulfill(v4)` 内联 → `complete(p4)`。`p4` 没有 `listeners`（没人再 `then` 它），链就到此为止——这也是"链路不会无限展开"的原因。
+
 ## 4.4 `join()` 是唯一允许的阻塞点，也是唯一的自杀方式
 
 ```java
