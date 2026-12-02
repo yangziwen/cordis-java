@@ -71,7 +71,7 @@ scheduler.offload(() -> {                                                     //
 
 点着下面的按钮走一遍，每一步都对应源码里的一次状态迁移：
 
-<iframe src="../diagrams/promise-thenasync-flow.html" title="Promise 编排的线程间往返" width="100%" height="800" style="border:1px solid #e1e4e8;border-radius:8px" loading="lazy"></iframe>
+<iframe src="../diagrams/promise-thenasync-flow.html" title="Promise 编排的线程间往返" width="100%" height="780" style="border:1px solid #e1e4e8;border-radius:8px" loading="lazy"></iframe>
 
 同一段代码的实跑轨迹（`[pr]` / `[A ]` / `[b ]` / `[wk]` / `[C ]` 前缀后面是线程名）：
 
