@@ -87,7 +87,7 @@ root.registry.use(FileSystemTools.INSTANCE, Maps.of(),
 
 于是装配代码可以写成任何顺序。你在 `apply` 里 `ctx.get("filesystem")` 时，可以放心地不判空——因为 `inject` 已经保证提供者处于 `ACTIVE`。
 
-这条规则的反面同样成立：**依赖消失，fiber 自动卸载**。把 sqlite 插件 dispose 掉，memory 会先卸载，依赖 memory 的会话服务再卸载，级联下去。`LifecycleDemo` 演示的就是这个：拆掉数据库，服务器插件自动下线；重新装上，它又自动回来。
+这条规则的反面同样成立：**依赖消失，fiber 自动卸载**。把 sqlite 插件 dispose 掉，memory 会先卸载，依赖 memory 的会话服务再卸载，级联下去。[LifecycleDemo](https://github.com/yangziwen/cordis-java/blob/main/src/main/java/cordis/demo/LifecycleDemo.java) 演示的就是这个：拆掉数据库，服务器插件自动下线；重新装上，它又自动回来。
 
 ### effect：一切注册都必须可撤销
 

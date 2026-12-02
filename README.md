@@ -721,7 +721,7 @@ done
 
 | Demo | 验证内容 |
 |---|---|
-| `LifecycleDemo` | 异步调度、慢初始化不阻塞、依赖驱动挂载、effect 逆序回收 |
+| `LifecycleDemo` | 14 步装配全过程：依赖驱动挂载、撤销服务后的级联卸载、重新装配自动恢复 |
 | `TenantDemo` | `isolate` 分支隔离、同名服务互不可见、分支卸载不污染其他租户 |
 | `SqliteDemo` | 两段式初始化、依赖顺序无关、参数化查询、事务 |
 | `HttpDemo` | OkHttp 并发（10×200ms 总耗时接近单次）、超时、错误码 |

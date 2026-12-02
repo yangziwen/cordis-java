@@ -71,7 +71,7 @@ done
 
 | Demo | 验证的核心机制 |
 |---|---|
-| `LifecycleDemo` | 异步调度、慢初始化不阻塞、依赖驱动、effect 逆序 |
+| `LifecycleDemo` | 14 步装配全过程：依赖驱动挂载、撤销服务后的级联卸载、重新装配自动恢复 |
 | `TenantDemo` | `isolate` 分支隔离 |
 | `AgentDemo` | loop、工具热插拔、取消、流式聚合 |
 | `AgentHardeningDemo` | 工具异常回填、轮次事务、残缺配对自修复 |
