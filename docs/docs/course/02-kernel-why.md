@@ -125,7 +125,7 @@ flowchart LR
 
 ### 装配全过程：一次 `use()` 最终落在哪里
 
-把上面几节串起来看：`Component` 是定义，`Runtime` 是档案，`Fiber` 是实例，`Service` 是实例对外发布的具名能力，`Context` 把它们串成一棵可继承的树，而这个树上的启停由依赖关系驱动。下面 14 步取自 `LifecycleDemo` 里 database / server 那一对插件，每一步都对应源码里的一次状态迁移。
+把上面几节串起来看：`Component` 是定义，`Runtime` 是档案，`Fiber` 是实例，`Service` 是实例对外发布的具名能力，`Context` 把它们串成一棵可继承的树，而这个树上的启停由依赖关系驱动。下面 14 步取自 [LifecycleDemo](https://github.com/yangziwen/cordis-java/blob/main/src/main/java/cordis/demo/LifecycleDemo.java) 里 database / server 那一对插件，每一步都对应源码里的一次状态迁移。
 
 <iframe src="../diagrams/plugin-assembly-flow.html" title="插件装配与依赖驱动的启停" width="100%" height="670" style="border:1px solid #e1e4e8;border-radius:8px" loading="lazy"></iframe>
 
