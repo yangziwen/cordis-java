@@ -211,6 +211,8 @@ public final class AgentServer implements AutoCloseable {
     {
         // markdown 渲染（UMD 构建，浏览器里直接用全局 marked）
         VENDOR.put("marked.umd.js", "application/javascript; charset=utf-8");
+        // 页面图标：与文档站同一张 logo，走白名单而不是直接拼 classpath
+        VENDOR.put("logo.png", "image/png");
     }
 
     private static final String BASE_SYSTEM =
