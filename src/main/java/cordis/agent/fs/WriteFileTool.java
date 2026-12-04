@@ -32,7 +32,9 @@ final class WriteFileTool implements Tool {
     @Override
     public String description() {
         return "新建或整体覆盖一个文本文件（已有内容会被替换）。写入前会经过审批，"
-                + "新文件必须写在工作区内已存在的目录里。";
+                + "新文件必须写在工作区内已存在的目录里。content 一次不要写太长："
+                + "几千字符以上容易撞上输出上限、导致本次调用被截断，大文件请分块——"
+                + "先用 write_file 写开头，再用 edit_file 以唯一的尾部标记为锚点续写。";
     }
 
     @Override

@@ -415,7 +415,11 @@ public final class OpenAiLlmClient implements LlmClient, Disposable {
             mapper.readTree(arguments);
         } catch (JsonProcessingException e) {
             throw new IOException("tool call \"" + call.name + "\" (" + call.id
-                    + ") carries truncated arguments: " + abbreviate(arguments), e);
+                    + ") carries truncated arguments (" + arguments.length() + " chars): "
+                    + abbreviate(arguments)
+                    + " — the reply hit max_tokens before the JSON closed;"
+                    + " raise max_tokens (CORDIS_JAVA_MAX_TOKENS) or write the file"
+                    + " in several smaller calls", e);
         }
     }
 

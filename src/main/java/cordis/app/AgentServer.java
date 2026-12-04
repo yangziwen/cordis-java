@@ -175,6 +175,15 @@ public final class AgentServer implements AutoCloseable {
 
     public static final String ENV_MODEL = "CORDIS_JAVA_MODEL";
 
+    /**
+     * 单次响应的输出上限（{@code max_tokens}）。不设则不下发，由网关默认值决定。
+     *
+     * <p>网关默认值往往偏小：模型一次写大文件时，{@code tool_call} 的
+     * arguments 会在半截被截断（{@code finish_reason=length}），框架拒绝这种
+     * 半截 JSON，整轮对话因此失败。需要写大文件时把它调大（例如 8192）。
+     */
+    public static final String ENV_MAX_TOKENS = "CORDIS_JAVA_MAX_TOKENS";
+
     /** 单条工具结果在事件里的截断长度 */
     private static final int EVENT_RESULT_MAX = 300;
 
@@ -1246,7 +1255,8 @@ public final class AgentServer implements AutoCloseable {
                     + " variable " + ENV_BASE_URL + " or --base-url, or pass a"
                     + " LlmClient via Config.llm(...)");
         }
-        return new OpenAiLlmClient(config.baseUrl(), config.appId(), config.model(), true, 0);
+        return new OpenAiLlmClient(config.baseUrl(), config.appId(), config.model(), true,
+                config.maxTokens());
     }
 
     /**
@@ -1470,6 +1480,8 @@ System.out.println("[agent-server] debug: " + (server.config.debug()
         System.out.println("  --max-steps <n>   单次对话的模型轮数上限，默认 "
                 + AgentPlugin.DEFAULT_MAX_STEPS
                 + "（打满后强制收尾：不带工具再问一次出总结）");
+        System.out.println("  --max-tokens <n>  单次响应的输出上限（max_tokens），默认 0 = 不下发、"
+                + "由网关决定；模型写大文件被截断时调大（如 8192）");
         System.out.println("  --max-sessions <n> 内存会话缓存上限，默认 512"
                 + "（历史持久化在 <root>/memory.db，缓存清空不丢数据）");
         System.out.println("  --model <name>    模型名，默认 " + DEFAULT_MODEL);
@@ -1487,7 +1499,7 @@ System.out.println("  --debug            观测模式：SSE 推 stats 帧、fina
         System.out.println("  --help            显示本帮助");
         System.out.println();
         System.out.println("凭证只从环境变量读：" + ENV_APP_ID + " / " + ENV_BASE_URL
-                + " / " + ENV_MODEL);
+                + " / " + ENV_MODEL + " / " + ENV_MAX_TOKENS);
     }
 
     // ---------- 配置 ----------
@@ -1514,6 +1526,9 @@ System.out.println("  --debug            观测模式：SSE 推 stats 帧、fina
         private String model = DEFAULT_MODEL;
 
         private int maxSteps = AgentPlugin.DEFAULT_MAX_STEPS;
+
+        /** 单次响应输出上限；0 = 不下发，由网关默认值决定（见 {@link #ENV_MAX_TOKENS}） */
+        private int maxTokens;
 
         private int maxSessions = 512;
 
@@ -1555,6 +1570,8 @@ private boolean debug;
             config.appId = env(ENV_APP_ID, null);
             config.baseUrl = env(ENV_BASE_URL, null);
             config.model = env(ENV_MODEL, DEFAULT_MODEL);
+            String maxTokens = env(ENV_MAX_TOKENS, null);
+            config.maxTokens = maxTokens == null ? 0 : number(ENV_MAX_TOKENS, maxTokens);
             final List<String> allowedHosts = new ArrayList<String>();
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
@@ -1584,6 +1601,8 @@ config.debug = true;
                     config.maxSteps = number(arg, value(args, ++i, arg));
                 } else if ("--max-sessions".equals(arg)) {
                     config.maxSessions = number(arg, value(args, ++i, arg));
+                } else if ("--max-tokens".equals(arg)) {
+                    config.maxTokens = number(arg, value(args, ++i, arg));
                 } else if ("--model".equals(arg)) {
                     config.model = value(args, ++i, arg);
                 } else if ("--base-url".equals(arg)) {
@@ -1788,6 +1807,11 @@ config.debug = true;
 
         public int maxSteps() {
             return maxSteps;
+        }
+
+        /** 单次响应输出上限；0 表示不下发，交给网关默认值 */
+        public int maxTokens() {
+            return maxTokens;
         }
 
         public int maxSessions() {

@@ -86,6 +86,7 @@ mvn package -DskipTests
 export CORDIS_JAVA_APP_ID=<你的 OpenAI API Key>              # 必填（作为 Bearer Token 发送）
 export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1   # 必填（填到 /v1 这一级即可）
 export CORDIS_JAVA_MODEL=gpt-4o                         # 可选，不设用默认模型
+export CORDIS_JAVA_MAX_TOKENS=8192                      # 可选，单次输出上限；不设则不下发，由网关决定
 ```
 
 补一次浏览器运行期依赖（有系统 node 就复用，没有则从 driver-bundle 抽出当前平台那一个；不启用浏览器可跳过）。它顺手把 `run-agent.sh` 也拷一份到 jar 旁边——那是给「只带一个 jar + 一个脚本出去」的发布场景；仓库里不用拷，直接用 `./scripts/` 那份。`mvn clean` 会把 `target/lib` 一并清掉，需要重跑一次这个脚本。
