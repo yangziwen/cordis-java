@@ -88,9 +88,9 @@ public final class MemoryDemo {
     /** 1. 两轮对话，落库 */
     private static void sectionFirstTurns(Context root) {
         System.out.println("== 1. 会话 " + SESSION + "：两轮对话 ==");
-        SessionService conv = root.get("sessions");
-        System.out.println("   第 1 轮: " + conv.send(SESSION, "我叫小明").completion().join().answer);
-        System.out.println("   第 2 轮: " + conv.send(SESSION, "我叫什么？").completion().join().answer);
+        SessionService sessions = root.get("sessions");
+        System.out.println("   第 1 轮: " + sessions.send(SESSION, "我叫小明").completion().join().answer);
+        System.out.println("   第 2 轮: " + sessions.send(SESSION, "我叫什么？").completion().join().answer);
         System.out.println();
     }
 
@@ -110,8 +110,8 @@ public final class MemoryDemo {
     /** 3. 第三轮：把落库的历史接回 loop */
     private static void sectionThirdTurn(Context root) {
         System.out.println("== 3. 第三轮：新装配的 agent 接着旧对话 ==");
-        SessionService conv = root.get("sessions");
-        System.out.println("   第 3 轮: " + conv.send(SESSION, "我叫什么？").completion().join().answer);
+        SessionService sessions = root.get("sessions");
+        System.out.println("   第 3 轮: " + sessions.send(SESSION, "我叫什么？").completion().join().answer);
         System.out.println();
     }
 

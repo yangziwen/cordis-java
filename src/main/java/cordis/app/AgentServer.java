@@ -224,12 +224,6 @@ public final class AgentServer implements AutoCloseable {
 
     private final List<Fiber> fibers = new ArrayList<Fiber>();
 
-    /**
-     * 会话服务（{@code sessions}）：一轮对话的读历史、跑 loop、落库、删除、
-     * 打断全在它里面；本类只负责协议。start() 成功后非空。
-     */
-    private SessionService sessions;
-
     private final CountDownLatch stopped = new CountDownLatch(1);
 
     /** 静态资源字节缓存：内容随 jar 版本固定，运行期不会变，读一次就够 */
@@ -304,7 +298,6 @@ public final class AgentServer implements AutoCloseable {
             // 「读历史 → 跑 loop → 落库」的一条链，依赖由 inject 声明、顺序无关
             fibers.add(ctx.registry.use(SessionPlugin.INSTANCE,
                     Maps.of(), Maps.of("agent", true, "memory", true)).await().join());
-            sessions = ctx.get("sessions");
             fibers.add(ctx.registry.use(FileSystemTools.INSTANCE,
                     Maps.of(), Maps.of("filesystem", true, "agent.tools", true))
                     .await().join());
@@ -544,11 +537,10 @@ public final class AgentServer implements AutoCloseable {
             body.put("status", "ok");
             body.put("model", config.modelName());
             body.put("root", config.root().toAbsolutePath().toString());
-            body.put("memory", sessions == null ? "disabled"
-                    : config.root().toAbsolutePath().resolve("memory.db").toString());
+            body.put("memory", config.root().toAbsolutePath().resolve("memory.db").toString());
             body.put("skills", skillCount());
-            body.put("sessions", sessions == null ? 0 : sessions.countSync());
-            body.put("active", sessions == null ? 0 : sessions.active());
+            body.put("sessions", sessions().countSync());
+            body.put("active", sessions().active());
             body.put("debug", config.debug());
             body.put("write", config.approval() != null ? "custom"
                     : (config.allowWrite() ? "allowed" : "denied"));
@@ -617,7 +609,7 @@ public final class AgentServer implements AutoCloseable {
             String session = text(request, "session");
             boolean cleared = false;
             if (!session.isEmpty()) {
-                cleared = sessions.resetSync(session);
+                cleared = sessions().resetSync(session);
             }
             ObjectNode body = JSON.createObjectNode();
             body.put("session", session);
@@ -650,7 +642,7 @@ public final class AgentServer implements AutoCloseable {
         try {
             JsonNode request = JSON.readTree(readBody(exchange));
             String session = text(request, "session");
-            int stopped = session.isEmpty() ? 0 : sessions.cancel(session);
+            int stopped = session.isEmpty() ? 0 : sessions().cancel(session);
             ObjectNode body = JSON.createObjectNode();
             body.put("session", session);
             body.put("stopping", stopped > 0);
@@ -676,7 +668,7 @@ public final class AgentServer implements AutoCloseable {
             session = text(request, "session");
             List<LlmMessage> history = session.isEmpty()
                     ? new ArrayList<LlmMessage>()
-                    : sessions.historySync(session);
+                    : sessions().historySync(session);
             ObjectNode body = JSON.createObjectNode();
             body.put("session", session);
             body.put("count", history.size());
@@ -705,7 +697,7 @@ public final class AgentServer implements AutoCloseable {
         }
         try
         {
-            List<SessionInfo> all = sessions.listSync();
+            List<SessionInfo> all = sessions().listSync();
             ObjectNode body = JSON.createObjectNode();
             body.put("count", all.size());
             ArrayNode items = body.putArray("sessions");
@@ -907,7 +899,7 @@ public final class AgentServer implements AutoCloseable {
         final RunTally tally = new RunTally();
         final AgentListener counted =
                 tallying(listener == null ? AgentListener.NONE : listener, tally);
-        final AgentCall call = sessions.send(session, message, counted);
+        final AgentCall call = sessions().send(session, message, counted);
         try {
             return call.completion().join();
         } catch (CancellationException e) {
@@ -1155,6 +1147,22 @@ public final class AgentServer implements AutoCloseable {
     }
 
     // ---------- 内部装配 ----------
+
+    /**
+     * 会话服务：一轮对话的读历史、跑 loop、落库、删除、打断全在它里面，
+     * 本类只负责协议。
+     *
+     * <p>每次从上下文取而不是存字段：依赖关系留在图上（谁提供、何时可卸载
+     * 由 fiber 状态机决定），宿主不额外持有半个引用，也就不会出现"字段还在、
+     * 服务已经卸载"的悬空句柄。
+     */
+    private SessionService sessions() {
+        SessionService service = ctx == null ? null : ctx.get("sessions");
+        if (service == null) {
+            throw new IllegalStateException("sessions service is not ready");
+        }
+        return service;
+    }
 
     private List<Tool> visibleTools() {
         ToolService tools = ctx == null ? null : ctx.get("agent.tools");

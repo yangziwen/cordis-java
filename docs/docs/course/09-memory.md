@@ -171,11 +171,13 @@ ctx.scheduler.offload(() -> {
     try {
         List<LlmMessage> history = memory.loadQaSync(sessionId);  // 读主干（工具过程不回灌）
         int before = history.size();
+        AgentResult result;
         try {
-            call.complete(agent.runBlocking(history, input, call, listener, stats)); // 跑
+            result = agent.runBlocking(history, input, call, listener, stats);        // 跑
         } finally {
             memory.appendAllSync(sessionId, history.subList(before, history.size())); // 写
         }
+        call.complete(result);                                                    // 落库后结算
     } finally {
         gate.lock.unlock();
     }
@@ -183,13 +185,15 @@ ctx.scheduler.offload(() -> {
 });
 ```
 
-三个设计点：
+五个设计点：
 
 **一个 offload 装下三段。** 如果用 Promise 串，`agent.run` 自己还要 offload 一次，一条对话白占两个 worker。直接调 `runBlocking`（包级私有）就省了一个。
 
 **落库失败不影响答案。** 答案已经产生，用户等的是它。写库失败通过 `session/persist-error` 事件抛出，`completion` 仍以答案结算。这是一条明确的优先级：**用户可见的结果优先于数据完整性**。反过来做，用户会收到一个异常，而实际上他已经得到了正确答案。
 
 **写库放在 `finally`。** 被打断的轮次里，用户的问题与跑完的步骤是真实发生的，下一轮该看见它们。若写在 `try` 后面，`/stop` 抛出的 `CancellationException` 会把这一轮整个丢掉——库里干干净净，用户却已经看到模型干了一半的活。代价是排队中就被取消的轮次要单独挡掉（它还没开始，不该留下一条无应答的提问）。
+
+**先落库再结算。** `completion` 一回来，库里就一定有这一轮：用户看到答案后立刻追问"我叫什么"，读到的是包含上一轮的历史。若先结算再写库，这段窗口里读到的是旧历史——本地 SQLite 通常只有毫秒级，但那是运气，不是保证。
 
 **同一会话串行。** 两个轮次各自读同一份历史再各自落库，后落库的那轮没看见前一轮，库里却是一段"看起来正常"的对话；更糟的是两个 `write_file` 可能在改同一个文件。锁按 sessionId 分配（引用计数归零即回收），不同会话互不阻塞。
 

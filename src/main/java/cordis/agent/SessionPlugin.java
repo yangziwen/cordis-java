@@ -38,13 +38,9 @@ public final class SessionPlugin implements Component {
 
     @Override
     public Disposable apply(Context ctx, Map<String, Object> config) {
-        AgentService agent = ctx.get("agent");
-        MemoryService memory = ctx.get("memory");
-        if (agent == null || memory == null) {
-            throw new IllegalStateException("sessions requires \"agent\" and \"memory\"; "
-                    + "declare inject {\"agent\": true, \"memory\": true} when use()ing it");
-        }
-        new SessionService(ctx, agent, memory);
+        // 依赖已由 inject 保证就位，这里不再自己查空：缺依赖时 fiber 根本不会
+        // 走到 apply，多一道检查只会让人以为"不声明 inject 也能用"
+        new SessionService(ctx, ctx.get("agent"), ctx.get("memory"));
         return () -> {
         };
     }

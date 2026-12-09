@@ -3,12 +3,14 @@ package cordis.agent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 
 import cordis.core.Context;
+import cordis.core.Promise;
 import cordis.core.Service;
 
 /**
@@ -71,16 +73,17 @@ public class SessionService extends Service {
 
     public SessionService(Context ctx, AgentService agent, MemoryService memory) {
         super(ctx, "sessions");
-        this.agent = agent;
-        this.memory = memory;
+        this.agent = Objects.requireNonNull(agent, "agent service");
+        this.memory = Objects.requireNonNull(memory, "memory service");
     }
 
     /**
      * 在指定会话上发起一轮对话，过程事件回调给 {@code listener}。
      *
      * <p>同一 session 上先到的轮次跑完（含落库）才轮到下一轮。返回的
-     * {@link AgentCall} 可随时 dispose；{@link AgentCall#finished()} 结算时，
-     * 本轮的历史追加与落库都已结束。
+     * {@link AgentCall} 可随时 dispose。completion 结算时本轮已落库——紧跟着
+     * 读历史/再问一轮都能看到它；{@link AgentCall#finished()} 结算时连收尾
+     * （解锁、取消登记）也已完成。
      */
     public AgentCall send(final String sessionId, final String input,
                           final AgentListener listener) {
@@ -98,11 +101,15 @@ public class SessionService extends Service {
                     }
                     List<LlmMessage> history = memory.loadQaSync(sessionId);
                     int before = history.size();
+                    AgentResult result;
                     try {
-                        call.complete(agent.runBlocking(history, input, call, observer, stats));
+                        result = agent.runBlocking(history, input, call, observer, stats);
                     } finally {
                         persistQuietly(sessionId, history, before);
                     }
+                    // 先落库再结算：completion 一回来，下一轮从库里读到的一定
+                    // 包含这一轮——否则"刚答完就问「我叫什么」"会读到旧历史
+                    call.complete(result);
                 } finally {
                     gate.lock.unlock();
                 }
@@ -124,28 +131,54 @@ public class SessionService extends Service {
         return send(sessionId, input, AgentListener.NONE);
     }
 
-    // ---------- 管理面 ----------
+    // ---------- 管理面：成对的 Promise / Sync ----------
+
+    /*
+     * 读会话元数据都要碰库（可能阻塞），所以与 FileSystemService 保持同一形制：
+     * Promise 版可以在任何线程上调用（含主循环），Sync 版要求调用方已经在
+     * worker / HTTP 线程上（MemoryService 的 *Sync 会自己检查主循环）。
+     */
 
     /** 问答主干（qa=1）：用户问题与模型终答；工具过程只存档不返回 */
+    public Promise<List<LlmMessage>> history(String sessionId) {
+        return ctx.scheduler.offload(() -> historySync(sessionId));
+    }
+
+    /** 会话列表：id、首问标题、消息数、更新时间，最近活跃的在前 */
+    public Promise<List<SessionInfo>> list() {
+        return ctx.scheduler.offload(this::listSync);
+    }
+
+    /** 库里的会话总数（含没有在跑的会话） */
+    public Promise<Integer> count() {
+        return ctx.scheduler.offload(this::countSync);
+    }
+
+    /** 删除一个会话的历史，返回删除前是否有内容 */
+    public Promise<Boolean> reset(String sessionId) {
+        return ctx.scheduler.offload(() -> resetSync(sessionId));
+    }
+
+    /** {@link #history} 的阻塞版：只能在工作线程 / HTTP 线程上调用 */
     public List<LlmMessage> historySync(String sessionId) {
         return memory.loadQaSync(sessionId);
     }
 
-    /** 会话列表：id、首问标题、消息数、更新时间，最近活跃的在前 */
+    /** {@link #list} 的阻塞版 */
     public List<SessionInfo> listSync() {
         return memory.sessionsSync();
     }
 
-    /** 库里的会话总数（含没有在跑的会话） */
+    /** {@link #count} 的阻塞版 */
     public int countSync() {
         return memory.sessionsSync().size();
     }
 
     /**
-     * 删除一个会话的历史，返回删除前是否有内容。
+     * {@link #reset} 的阻塞版：删除一个会话的历史，返回删除前是否有内容。
      *
      * <p>等当前轮次跑完并落库后才删——否则那一轮的追加会在删除之后重新写回，
-     * 会话"复活"。这是唯一会让 HTTP 线程等一整轮的地方，换来的是删除的确定性。
+     * 会话"复活"。这是唯一会等一整轮的地方，换来的是删除的确定性。
      */
     public boolean resetSync(String sessionId) {
         Gate gate = acquireGate(sessionId);
@@ -163,7 +196,7 @@ public class SessionService extends Service {
         }
     }
 
-    /** 打断该会话全部在排队/运行中的轮次，返回被叫停的轮次数量 */
+    /** 打断该会话全部在排队/运行中的轮次，返回被叫停的轮次数量（纯内存态，不阻塞） */
     public int cancel(String sessionId) {
         List<AgentCall> calls = rounds.get(sessionId);
         if (calls == null) {
@@ -177,7 +210,7 @@ public class SessionService extends Service {
         return cancelled;
     }
 
-    /** 有轮次正在排队或运行中的会话数 */
+    /** 有轮次正在排队或运行中的会话数（纯内存态，不阻塞） */
     public int active() {
         return rounds.size();
     }
