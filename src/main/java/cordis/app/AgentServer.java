@@ -560,7 +560,7 @@ public final class AgentServer implements AutoCloseable {
                     : config.root().toAbsolutePath().resolve("memory.db").toString());
             body.put("skills", skillCount());
             body.put("sessions", sessions.size());
-        body.put("debug", config.debug());
+            body.put("debug", config.debug());
             body.put("write", config.approval() != null ? "custom"
                     : (config.allowWrite() ? "allowed" : "denied"));
             HttpAccessPolicy httpAccess = config.httpAccess();
@@ -1417,10 +1417,10 @@ public final class AgentServer implements AutoCloseable {
                 + (server.config.approval() != null ? "custom gate"
                         : (server.config.allowWrite() ? "allowed (--allow-write)"
                                 : "denied (只读；需要写入时加 --allow-write)")));
-System.out.println("[agent-server] skills: " + server.skillCount()
-+ "  tools: " + server.visibleTools().size());
-System.out.println("[agent-server] debug: " + (server.config.debug()
-? "on（SSE stats 帧 + final 汇总）" : "off（--debug 开启观测）"));
+        System.out.println("[agent-server] skills: " + server.skillCount()
+                + "  tools: " + server.visibleTools().size());
+        System.out.println("[agent-server] debug: " + (server.config.debug()
+                ? "on（SSE stats 帧 + final 汇总）" : "off（--debug 开启观测）"));
         HttpAccessPolicy httpAccess = server.config.httpAccess();
         String httpLine;
         if (httpAccess == null) {
@@ -1490,7 +1490,7 @@ System.out.println("[agent-server] debug: " + (server.config.debug()
         System.out.println("  --base-url <url>  OpenAI 兼容网关地址（无默认值；需设置环境变量 "
                 + ENV_BASE_URL + " 或本参数）");
         System.out.println("  --allow-write     放行文件写入（默认为只读：写操作被拒绝）");
-System.out.println("  --debug            观测模式：SSE 推 stats 帧、final 带逐次历史文本统计");
+        System.out.println("  --debug            观测模式：SSE 推 stats 帧、final 带逐次历史文本统计");
         System.out.println("  --allow-host <h>  允许模型访问的主机，可重复（如 api.example.com、"
                 + "*.corp.com；'*' = 放行全部主机，仅建议本地调试）；不写则不装配 http 工具");
         System.out.println("  --enable-browser  装配 browser_* 工具（真正渲染页面的无头浏览器），"
@@ -1565,7 +1565,7 @@ System.out.println("  --debug            观测模式：SSE 推 stats 帧、fina
 
         private boolean help;
 
-private boolean debug;
+        private boolean debug;
 
         public static Config parse(String[] args) {
             Config config = new Config();
@@ -1579,11 +1579,11 @@ private boolean debug;
                 String arg = args[i];
                 if ("--help".equals(arg) || "-h".equals(arg)) {
                     config.help = true;
-} else if ("--allow-write".equals(arg)) {
-config.allowWrite = true;
-} else if ("--debug".equals(arg)) {
-config.debug = true;
-} else if ("--allow-host".equals(arg)) {
+                } else if ("--allow-write".equals(arg)) {
+                    config.allowWrite = true;
+                } else if ("--debug".equals(arg)) {
+                    config.debug = true;
+                } else if ("--allow-host".equals(arg)) {
                     allowedHosts.add(value(args, ++i, arg));
                 } else if ("--enable-browser".equals(arg)) {
                     config.browser = true;
@@ -1885,14 +1885,14 @@ config.debug = true;
             return tools;
         }
 
-public boolean help() {
-return help;
-}
+        public boolean help() {
+            return help;
+        }
 
-/** 观测模式：stats 帧与 final 汇总（历史文本字符数口径） */
-public boolean debug() {
-return debug;
-}
+        /** 观测模式：stats 帧与 final 汇总（历史文本字符数口径） */
+        public boolean debug() {
+            return debug;
+        }
 
     }
 
