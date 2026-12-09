@@ -164,19 +164,21 @@ public class AgentService extends Service {
     }
 
     /**
-     * loop 主体（同步，允许阻塞）。
+     * debug 观测开关（构造时定）。
      *
-     * <p>包级私有：供 {@link ConversationService} 在自己的 offload 里
-     * 把"读历史 → 跑 loop → 写历史"串成一个任务，避免在 worker 上再
-     * offload 一次白占一个线程。调用方必须保证自己不在主循环上。
+     * <p>包级私有：{@link SessionService} 自己调 {@code runBlocking} 时要把同一个
+     * 开关带上——否则装了会话层的宿主会悄悄丢掉 {@code onStats} 回调。
      */
-    AgentResult runBlocking(List<LlmMessage> history, String input, AgentCall call)
-            throws Exception {
-        return runBlocking(history, input, call, AgentListener.NONE, false);
+    boolean statsEnabled() {
+        return statsEnabled;
     }
 
     /**
-     * loop 主体的完整版：多一个会话级监听器与 debug 观测开关。
+     * loop 主体（同步，允许阻塞）：带会话级监听器与 debug 观测开关。
+     *
+     * <p>包级私有：供 {@link SessionService} 在自己的 offload 里把
+     * "读历史 → 跑 loop → 写历史"串成一个任务，避免在 worker 上再 offload
+     * 一次白占一个线程。调用方必须保证自己不在主循环上。
      *
      * <p>监听器回调与全局事件在同一位置发出（顺序一致），区别只是前者同步
      * 直调、后者经 {@code emit} 投回主循环。回调异常在此降级为 stderr。

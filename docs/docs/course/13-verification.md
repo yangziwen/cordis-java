@@ -93,7 +93,7 @@ done
 
 **第五步：wire 层。** `LlmClient` 接口 + OpenAI 兼容实现 + SSE 聚合。验收：`OpenAiAgentDemo`（需要真实 Key）。
 
-**第六步：记忆。** SQLite + `MemoryService` + `ConversationService`。验收：`MemoryDemo`。
+**第六步：记忆。** SQLite + `MemoryService` + `SessionService`。验收：`MemoryDemo`。
 
 **第七步：服务化。** HTTP + SSE + `/health`。验收：`AgentServerDemo` + curl。
 

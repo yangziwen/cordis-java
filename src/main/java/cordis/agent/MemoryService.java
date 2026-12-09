@@ -55,7 +55,7 @@ import cordis.sqlite.SqliteService;
  *
  * <p>JDBC 是阻塞的。所有公开方法返回 {@link Promise}，内部 {@code offload}
  * 到扩展池；{@code *Sync} 变体供已在线程池上的调用方直接复用（例如
- * {@link ConversationService} 在自己的 offload 里完成"读历史 → 跑 loop →
+ * {@link SessionService} 在自己的 offload 里完成"读历史 → 跑 loop →
  * 写历史"），避免二次 offload 白占一个 worker。在<b>主循环</b>上调用
  * {@code *Sync} 会 fail-fast——那等于让整个调度器陪着 JDBC 一起停摆。
  */
@@ -242,7 +242,7 @@ public class MemoryService extends Service {
     }
 
     /**
-     * 问答主干视图——{@code AgentServer} 用它组装发给模型的历史：
+     * 问答主干视图——{@link SessionService#send} 用它组装发给模型的历史：
      * 工具调用的原始过程留在库里（content 全文），不再每轮重发。
      * 主干行天然不带 tool_calls，无需尾部修复。
      */

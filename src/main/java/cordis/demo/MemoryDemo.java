@@ -6,13 +6,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 import cordis.agent.AgentPlugin;
-import cordis.agent.ConversationPlugin;
-import cordis.agent.ConversationService;
 import cordis.agent.LlmClient;
 import cordis.agent.LlmMessage;
 import cordis.agent.LlmReply;
 import cordis.agent.MemoryPlugin;
 import cordis.agent.MemoryService;
+import cordis.agent.SessionPlugin;
+import cordis.agent.SessionService;
 import cordis.agent.SessionInfo;
 import cordis.agent.Tool;
 import cordis.agent.ToolCall;
@@ -25,7 +25,7 @@ import cordis.util.Maps;
  * 记忆层演示：对话落库、业务插件整体重装后历史仍在、tool_calls 往返无损。
  *
  * <p>关键设计：<b>SQLite fiber 全程不动，只卸载并重装 agent / memory /
- * conversation 三个业务插件</b>。新的 MemoryService 实例内部没有任何缓存，
+ * sessions 三个业务插件</b>。新的 MemoryService 实例内部没有任何缓存，
  * 读到的每一条都来自 DB 文件——比"重启 JVM"更轻，证明力等价。
  */
 public final class MemoryDemo {
@@ -80,7 +80,7 @@ public final class MemoryDemo {
                 Maps.of(), Maps.of("sqlite", true)).await().join());
         fibers.add(root.registry.use(AgentPlugin.INSTANCE,
                 Maps.of("llm", new RememberLlm(), "maxSteps", 4), null).await().join());
-        fibers.add(root.registry.use(ConversationPlugin.INSTANCE,
+        fibers.add(root.registry.use(SessionPlugin.INSTANCE,
                 Maps.of(), Maps.of("agent", true, "memory", true)).await().join());
         return fibers;
     }
@@ -88,7 +88,7 @@ public final class MemoryDemo {
     /** 1. 两轮对话，落库 */
     private static void sectionFirstTurns(Context root) {
         System.out.println("== 1. 会话 " + SESSION + "：两轮对话 ==");
-        ConversationService conv = root.get("conversation");
+        SessionService conv = root.get("sessions");
         System.out.println("   第 1 轮: " + conv.send(SESSION, "我叫小明").completion().join().answer);
         System.out.println("   第 2 轮: " + conv.send(SESSION, "我叫什么？").completion().join().answer);
         System.out.println();
@@ -110,7 +110,7 @@ public final class MemoryDemo {
     /** 3. 第三轮：把落库的历史接回 loop */
     private static void sectionThirdTurn(Context root) {
         System.out.println("== 3. 第三轮：新装配的 agent 接着旧对话 ==");
-        ConversationService conv = root.get("conversation");
+        SessionService conv = root.get("sessions");
         System.out.println("   第 3 轮: " + conv.send(SESSION, "我叫什么？").completion().join().answer);
         System.out.println();
     }

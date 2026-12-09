@@ -163,26 +163,37 @@ private static List<LlmMessage> repairTail(List<LlmMessage> history) {
 
 ## 9.7 把三段合成一次调用
 
-`ConversationService` 只做一件事：
+`SessionService.send` 做三件事，读 → 跑 → 写：
 
 ```java
 ctx.scheduler.offload(() -> {
-    List<LlmMessage> history = memory.loadQaSync(sessionId);     // 读主干（工具过程不回灌）
-    int before = history.size();
-    AgentResult result = agent.runBlocking(history, input, call); // 跑
-    memory.appendAllSync(sessionId, history.subList(before, size)); // 写
-    call.complete(result);
+    gate.lock.lock();                                   // 同一会话串行
+    try {
+        List<LlmMessage> history = memory.loadQaSync(sessionId);  // 读主干（工具过程不回灌）
+        int before = history.size();
+        try {
+            call.complete(agent.runBlocking(history, input, call, listener, stats)); // 跑
+        } finally {
+            memory.appendAllSync(sessionId, history.subList(before, history.size())); // 写
+        }
+    } finally {
+        gate.lock.unlock();
+    }
     return null;
 });
 ```
 
-两个设计点：
+三个设计点：
 
 **一个 offload 装下三段。** 如果用 Promise 串，`agent.run` 自己还要 offload 一次，一条对话白占两个 worker。直接调 `runBlocking`（包级私有）就省了一个。
 
-**落库失败不影响答案。** 答案已经产生，用户等的是它。写库失败通过 `conversation/persist-error` 事件抛出，`completion` 仍以答案结算。这是一条明确的优先级：**用户可见的结果优先于数据完整性**。反过来做，用户会收到一个异常，而实际上他已经得到了正确答案。
+**落库失败不影响答案。** 答案已经产生，用户等的是它。写库失败通过 `session/persist-error` 事件抛出，`completion` 仍以答案结算。这是一条明确的优先级：**用户可见的结果优先于数据完整性**。反过来做，用户会收到一个异常，而实际上他已经得到了正确答案。
 
-## 9.8 会话标识与缓存
+**写库放在 `finally`。** 被打断的轮次里，用户的问题与跑完的步骤是真实发生的，下一轮该看见它们。若写在 `try` 后面，`/stop` 抛出的 `CancellationException` 会把这一轮整个丢掉——库里干干净净，用户却已经看到模型干了一半的活。代价是排队中就被取消的轮次要单独挡掉（它还没开始，不该留下一条无应答的提问）。
+
+**同一会话串行。** 两个轮次各自读同一份历史再各自落库，后落库的那轮没看见前一轮，库里却是一段"看起来正常"的对话；更糟的是两个 `write_file` 可能在改同一个文件。锁按 sessionId 分配（引用计数归零即回收），不同会话互不阻塞。
+
+## 9.8 会话标识与事实来源
 
 会话由**客户端传的字符串**识别，不是服务端分配的 id。
 
@@ -192,11 +203,7 @@ POST /chat  {"session":"alice-2026-11-28","message":"..."}
 
 同一个 `session` 接上同一段历史，**进程重启也不丢**——历史在 `<root>/memory.db` 里。不传 session 就新开一个随机会话。
 
-这带来一个反直觉的结论：服务端的"会话缓存"只是性能优化，不是事实来源。
-
-```java
-// --max-sessions 只限制内存缓存条数，满了整体清空后按需重读
-```
+这带来一个反直觉的结论：**服务端不需要会话缓存**。`SessionService` 每轮都从库里读问答主干，库就是唯一的事实来源——没有缓存，也就没有"缓存与库不一致"这个问题（早先版本确实维护过一层 map 缓存加 `--max-sessions` 上限，落库后还要把内存视图裁剪成问答主干，两处逻辑必须永远同步；改成每轮读库后这部分复杂度整体消失）。
 
 缓存清了，数据还在。`/reset` 才是真的删——并且它会同时删库内历史与缓存。
 

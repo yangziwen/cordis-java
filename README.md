@@ -158,7 +158,7 @@ graph TD
 | `cordis.fs` | 能力 | `FileSystemService` `FileSystemPlugin` `PathScope` `ApprovalGate` |
 | `cordis.skill` | 能力 | `SkillService` `SkillPlugin` `Skill` |
 | `cordis.browser` | 能力 | `BrowserService` `BrowserPlugin` `PageSnapshot` |
-| `cordis.agent` | 编排 | `AgentService` `ToolService` `ConversationService` `MemoryService` + 三个插件 |
+| `cordis.agent` | 编排 | `AgentService` `ToolService` `SessionService` `MemoryService` + 三个插件 |
 | `cordis.agent.llm` | wire | `OpenAiLlmClient` |
 | `cordis.agent.fs / http / browser / skill` | 适配 | 各工具类 + `*Tools` 组件 |
 | `cordis.app` | 应用 | `AgentServer` `AgentCli` `WorkspaceInitializer` |
@@ -399,14 +399,14 @@ messages(id INTEGER PK AUTOINCREMENT, session_id TEXT, seq INTEGER,
 - `seq` 由单条 `INSERT ... SELECT COALESCE(MAX(seq),0)+1` 在数据库侧原子分配，并发追加不会重号。
 - 一轮对话的多条消息用事务包起来；`loadSync` 发现尾部残缺配对（有 `tool_calls` 没有 `tool` 结果）会截断并 emit `memory/repaired`。
 
-### ConversationService：一次调用串起三段
+### SessionService：一轮对话的完整生命周期
 
 ```java
-ConversationService conv = root.get("conversation");
-conv.send("user-42", "我叫小明").completion().join();
+SessionService sessions = root.get("sessions");
+sessions.send("user-42", "我叫小明", listener).completion().join();   // listen 了就是流式
 ```
 
-`load → loop → save` 在同一个 worker 上顺序执行（节省一个 worker，并避免同一会话的读写分散到两个 worker 上交错执行）。落库失败不影响返回结果，仅 emit `conversation/persist-error`。
+`load → loop → save` 在同一个 worker 上顺序执行（节省一个 worker，并避免同一会话的读写分散到两个 worker 上交错执行）。同一 `sessionId` 的轮次在会话锁内串行，不同会话真并发；被打断的轮次只要已经跑出消息就照样落库。落库失败不影响返回结果，仅 emit `session/persist-error`。
 
 ### OpenAiLlmClient：流式聚合
 
@@ -468,7 +468,7 @@ export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1
 | `--browser-headful` | 无头模式 | 以有界面模式启动，便于观察 |
 | `--max-steps` | 32 | 单次对话的模型轮数上限；打满后**强制收尾**——不带工具清单再问一次出总结，`stopReason` 仍为 `MAX_STEPS` |
 | `--debug` | 关闭 | 观测模式：SSE 推 `stats` 帧（每次模型调用的历史文本量，按 system/user/assistant/tool 分桶，字符口径），`final` 帧与一次性 JSON 附 `requestCharsByStep`（逐次增长曲线）与 `finalRequestChars`（末次请求 = 历史 + system） |
-| `--max-sessions` `--model` `--base-url` | — | 见 `--help` |
+| `--max-steps` `--model` `--base-url` | — | 见 `--help` |
 
 ### 把参数放进 cordis.config
 
@@ -508,8 +508,8 @@ debug = false
 
 会话历史落在 **`<root>/memory.db`**（SQLite 文件），重启进程不丢。**会话由客户端传的
 `session` 字符串识别**：`/chat` 传同一个 session id 就接上同一段历史，与是否重启无关；
-不传 session 则新开随机会话。`--max-sessions` 只限制内存缓存条数，满了整体清空后
-按需重读，不影响持久化数据。`/reset` 同时删除库内历史与缓存。配套的
+不传 session 则新开随机会话。服务端不设常驻内存缓存：每轮都从库里读问答主干，
+所以历史永远与库一致。`/reset` 删除库内历史（等当前轮次跑完再删，避免被落库写回）。配套的
 `AgentCli --resume` 会读回上次保存的 session id（存在当前目录 `.agent-cli-session`），
 服务端重启后也能续上上回的对话。
 

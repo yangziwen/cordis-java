@@ -37,12 +37,12 @@ import cordis.agent.AgentCall;
 import cordis.agent.AgentListener;
 import cordis.agent.AgentPlugin;
 import cordis.agent.AgentResult;
-import cordis.agent.AgentService;
 import cordis.agent.LlmClient;
 import cordis.agent.LlmMessage;
 import cordis.agent.MemoryPlugin;
-import cordis.agent.MemoryService;
 import cordis.agent.SessionInfo;
+import cordis.agent.SessionPlugin;
+import cordis.agent.SessionService;
 import cordis.agent.SystemProvider;
 import cordis.agent.Tool;
 import cordis.agent.ToolComponent;
@@ -92,7 +92,7 @@ import cordis.util.Maps;
  *   <li>{@code POST /chat} 加 {@code "stream":true}（或请求头
  *       {@code Accept: text/event-stream}）→ 逐帧
  *       {@code data: {type:step|tool_start|tool|final|error,...}}</li>
- *   <li>{@code POST /reset} {"session":"..."} → 删除该会话的库内历史与缓存</li>
+ *   <li>{@code POST /reset} {"session":"..."} → 删除该会话的库内历史</li>
  *   <li>{@code POST /stop} {"session":"..."} → 打断该会话正在跑的一轮
  *       （{@code stopping:false} 表示当时没有在跑）；被打断的请求以
  *       {@code stopReason:CANCELLED} 收尾</li>
@@ -107,14 +107,15 @@ import cordis.util.Maps;
  * <b>问答主干</b>（qa=1：用户问题与模型终答）再接着跑；工具调用的原始过程
  * （网页全文、文件内容）仍然全文落库存档，但<b>不随历史重发给模型</b>——
  * 长会话每轮只重发问答主干，token 负担不随轮次滚雪球。不传 session 则新开
- * 一个随机会话。内存 map 只是缓存（容量 {@code --max-sessions}，满了整体清空
- * 后按需重读），服务重启/缓存清空都不丢历史。
+ * 一个随机会话。读写都经 {@link SessionService}（每轮从库里加载问答主干，
+ * 不设常驻内存缓存），服务重启也不丢历史。
  *
  * <h3>并发模型</h3>
  *
- * <p>锁只护住单个会话的 {@code history}：同一会话的请求串行（历史是可变
- * 列表），不同会话真并发。过程事件走 {@link AgentListener}，随本次 run 走，
- * 天然按次隔离，不需要全局串行。
+ * <p>"读历史 → 跑 loop → 落库"整轮都在 {@link SessionService} 的会话锁内：
+ * 同一会话的请求串行（否则后一轮看不见前一轮，两轮还可能同时改同一个文件），
+ * 不同会话真并发。过程事件走 {@link AgentListener}，随本次 run 走，天然按次
+ * 隔离，不需要全局串行。
  *
  * <h3>网络访问</h3>
  *
@@ -140,7 +141,6 @@ import cordis.util.Maps;
  * <h3>有意保留的边界</h3>
  *
  * <ul>
- *   <li>历史在内存：进程重启即丢。要持久化请换 {@code ConversationService}；</li>
  *   <li>事件级流式而非 token 级：SSE 推 step/tool，模型答案一轮结束整段吐出；</li>
  *   <li>写入默认拒绝：{@link ApprovalGate} 默认 deny-all，需显式
  *       {@code --allow-write} 或注入自定义关口——文件系统是少数「写错就真的
@@ -225,25 +225,10 @@ public final class AgentServer implements AutoCloseable {
     private final List<Fiber> fibers = new ArrayList<Fiber>();
 
     /**
-     * 会话历史的内存缓存：真正发给模型的内容在 SQLite（{@code <root>/memory.db}）
-     * 的问答主干（qa=1）里，缓存 miss 时从库加载，写满时整体清空——数据不会丢，
-     * 重新按需加载即可。同一 session 的并发 chat 靠 synchronized(history) 串行。
+     * 会话服务（{@code sessions}）：一轮对话的读历史、跑 loop、落库、删除、
+     * 打断全在它里面；本类只负责协议。start() 成功后非空。
      */
-    private final Map<String, List<LlmMessage>> sessions =
-            new ConcurrentHashMap<String, List<LlmMessage>>();
-
-    private final Object sessionsLock = new Object();
-
-    /**
-     * 正在跑的会话 → 本次 run 的句柄，{@code /stop} 靠它找到要打断的那一次。
-     * 同一会话的 chat 在 {@code synchronized (history)} 内串行，所以一个会话
-     * 至多一条；不同会话互不可见。
-     */
-    private final Map<String, AgentCall> running =
-            new ConcurrentHashMap<String, AgentCall>();
-
-    /** 会话记忆服务；start() 成功后非空 */
-    private MemoryService memory;
+    private SessionService sessions;
 
     private final CountDownLatch stopped = new CountDownLatch(1);
 
@@ -305,7 +290,6 @@ public final class AgentServer implements AutoCloseable {
                     .await().join());
             fibers.add(ctx.registry.use(MemoryPlugin.INSTANCE,
                     Maps.of(), Maps.of("sqlite", true)).await().join());
-            memory = ctx.get("memory");
             final SystemProvider system = () -> {
                 SkillService current = ctx.get("skills");
                 String section = current == null ? "" : current.systemSection();
@@ -316,6 +300,11 @@ public final class AgentServer implements AutoCloseable {
                     Maps.of("llm", llm, "maxSteps", config.maxSteps(), "system", system,
                             "statsEnabled", config.debug()),
                     null).await().join());
+            // 会话层：memory 负责存取，agent 负责跑 loop，本插件把两者组合成
+            // 「读历史 → 跑 loop → 落库」的一条链，依赖由 inject 声明、顺序无关
+            fibers.add(ctx.registry.use(SessionPlugin.INSTANCE,
+                    Maps.of(), Maps.of("agent", true, "memory", true)).await().join());
+            sessions = ctx.get("sessions");
             fibers.add(ctx.registry.use(FileSystemTools.INSTANCE,
                     Maps.of(), Maps.of("filesystem", true, "agent.tools", true))
                     .await().join());
@@ -409,7 +398,6 @@ public final class AgentServer implements AutoCloseable {
         if (ownsLlm && llm instanceof Disposable) {
             ((Disposable) llm).dispose();
         }
-        sessions.clear();
         stopped.countDown();
     }
 
@@ -556,10 +544,11 @@ public final class AgentServer implements AutoCloseable {
             body.put("status", "ok");
             body.put("model", config.modelName());
             body.put("root", config.root().toAbsolutePath().toString());
-            body.put("memory", memory == null ? "disabled"
+            body.put("memory", sessions == null ? "disabled"
                     : config.root().toAbsolutePath().resolve("memory.db").toString());
             body.put("skills", skillCount());
-            body.put("sessions", sessions.size());
+            body.put("sessions", sessions == null ? 0 : sessions.countSync());
+            body.put("active", sessions == null ? 0 : sessions.active());
             body.put("debug", config.debug());
             body.put("write", config.approval() != null ? "custom"
                     : (config.allowWrite() ? "allowed" : "denied"));
@@ -604,13 +593,12 @@ public final class AgentServer implements AutoCloseable {
             if (session.isEmpty()) {
                 session = UUID.randomUUID().toString().substring(0, 8);
             }
-            List<LlmMessage> history = session(session);
             boolean stream = request.path("stream").asBoolean(false)
                     || acceptsEventStream(exchange);
             if (stream) {
-                chatStream(exchange, history, message, session);
+                chatStream(exchange, message, session);
             } else {
-                chatOnce(exchange, history, message, session);
+                chatOnce(exchange, message, session);
             }
         } catch (Exception e) {
             // 客户端只能拿到 500，服务端必须留痕（带 session，否则多会话时分不清）
@@ -629,11 +617,7 @@ public final class AgentServer implements AutoCloseable {
             String session = text(request, "session");
             boolean cleared = false;
             if (!session.isEmpty()) {
-                synchronized (sessionsLock) {
-                    sessions.remove(session);
-                }
-                cleared = !memory.loadSync(session).isEmpty();
-                memory.deleteSync(session);
+                cleared = sessions.resetSync(session);
             }
             ObjectNode body = JSON.createObjectNode();
             body.put("session", session);
@@ -666,13 +650,10 @@ public final class AgentServer implements AutoCloseable {
         try {
             JsonNode request = JSON.readTree(readBody(exchange));
             String session = text(request, "session");
-            AgentCall call = session.isEmpty() ? null : running.get(session);
-            if (call != null) {
-                call.dispose();
-            }
+            int stopped = session.isEmpty() ? 0 : sessions.cancel(session);
             ObjectNode body = JSON.createObjectNode();
             body.put("session", session);
-            body.put("stopping", call != null);
+            body.put("stopping", stopped > 0);
             write(exchange, 200, JSON.writeValueAsBytes(body));
         } catch (Exception e) {
             LOG.warn("stop failed", e);
@@ -695,7 +676,7 @@ public final class AgentServer implements AutoCloseable {
             session = text(request, "session");
             List<LlmMessage> history = session.isEmpty()
                     ? new ArrayList<LlmMessage>()
-                    : memory.loadQaSync(session);
+                    : sessions.historySync(session);
             ObjectNode body = JSON.createObjectNode();
             body.put("session", session);
             body.put("count", history.size());
@@ -724,11 +705,11 @@ public final class AgentServer implements AutoCloseable {
         }
         try
         {
-            List<SessionInfo> sessions = memory.sessionsSync();
+            List<SessionInfo> all = sessions.listSync();
             ObjectNode body = JSON.createObjectNode();
-            body.put("count", sessions.size());
+            body.put("count", all.size());
             ArrayNode items = body.putArray("sessions");
-            for (SessionInfo info : sessions)
+            for (SessionInfo info : all)
             {
                 ObjectNode item = items.addObject();
                 item.put("id", info.id);
@@ -905,80 +886,34 @@ public final class AgentServer implements AutoCloseable {
         }
     }
 
-    /**
-     * 把本轮新增的消息全文落库（含工具过程，MemoryService 据消息形态打 qa 标），
-     * 随后把内存历史收敛为问答主干——与重启后从库加载的视图一致，下一轮发给
-     * 模型的历史不再携带工具过程。在会话锁内调用：同一会话的写入串行。
-     * 落库失败只记日志——答案已给用户，不应因存储故障砸掉整次响应；但收敛
-     * 无条件执行：即便写库失败，内存视图也不能留着工具过程行等下一轮重发。
-     */
-    private void persist(String session, List<LlmMessage> history, int before) {
-        List<LlmMessage> produced = new ArrayList<>(history.subList(before, history.size()));
-        try {
-            if (!produced.isEmpty()) {
-                memory.appendAllSync(session, produced);
-            }
-        } catch (RuntimeException e) {
-            LOG.warn("persist failed, session={}", session, e);
-        } finally {
-            trimToQa(history);
-        }
-    }
-
-    /** 收敛为问答主干（user 问题 + assistant 终答）；工具过程行从内存视图中移除 */
-    private static void trimToQa(List<LlmMessage> history) {
-        List<LlmMessage> qa = new ArrayList<>();
-        for (LlmMessage message : history) {
-            if (MemoryService.isQa(message)) {
-                qa.add(message);
-            }
-        }
-        if (qa.size() != history.size()) {
-            history.clear();
-            history.addAll(qa);
-        }
-    }
-
     // ---------- 跑一轮 ----------
 
     /**
-     * 跑一轮并落库，返回终态；被 {@code /stop} 打断时返回
-     * {@link AgentResult.StopReason#CANCELLED}。
+     * 跑一轮（读历史、跑 loop、落库都由 {@link SessionService} 负责），返回终态；
+     * 被 {@code /stop} 打断时返回 {@link AgentResult.StopReason#CANCELLED}。
      *
      * <p>取消路径比正常路径多做两件事：
      *
      * <ul>
      *   <li>等 {@code call.finished()}：completion 被 dispose 立刻打失败，但
-     *       worker 还在收尾当前这次模型调用／工具执行，此时碰 {@code history}
-     *       就是与它并发写同一个列表；</li>
+     *       worker 还在收尾当前这次模型调用／工具执行；等它才表示历史落库结束，
+     *       下次请求读到的历史已经是完整的；</li>
      *   <li>自己拼一个 CANCELLED 结果：loop 抛的是异常，没人会替调用方说明
      *       “这一轮是怎么结束的”。轮次与工具次数只能从监听器里数出来。</li>
      * </ul>
-     *
-     * <p>被打断的轮次照样落库：用户的问题与已经跑完的步骤是真实发生的，下一轮
-     * 该看见它们；落库后同样收敛为问答主干，工具过程不进入下一次请求。
      */
-    private AgentResult runSession(String session, List<LlmMessage> history,
-                                   String message, AgentListener listener) throws Exception {
+    private AgentResult runSession(String session, String message, AgentListener listener)
+            throws Exception {
         final RunTally tally = new RunTally();
         final AgentListener counted =
                 tallying(listener == null ? AgentListener.NONE : listener, tally);
-        synchronized (history) {
-            final int before = history.size();
-            final AgentCall call = agent().run(history, message, counted);
-            running.put(session, call);
-            AgentResult result;
-            try {
-                result = call.completion().join();
-            } catch (CancellationException e) {
-                call.finished().join();
-                result = new AgentResult("", AgentResult.StopReason.CANCELLED,
-                        tally.steps, tally.toolCalls);
-            } finally {
-                running.remove(session, call);
-            }
-            persist(session, history, before);
-            return result;
+        final AgentCall call = sessions.send(session, message, counted);
+        try {
+            return call.completion().join();
+        } catch (CancellationException e) {
+            call.finished().join();
+            return new AgentResult("", AgentResult.StopReason.CANCELLED,
+                    tally.steps, tally.toolCalls);
         }
     }
 
@@ -1026,11 +961,11 @@ public final class AgentServer implements AutoCloseable {
     // ---------- 两种响应 ----------
 
     /** 一次性 JSON：过程事件随响应一起返回，适合脚本与 curl */
-    private void chatOnce(HttpExchange exchange, List<LlmMessage> history,
-                          String message, String session) throws Exception {
+    private void chatOnce(HttpExchange exchange, String message, String session)
+            throws Exception {
         final List<Map<String, Object>> collected = new ArrayList<Map<String, Object>>();
         final long start = System.currentTimeMillis();
-        AgentResult result = runSession(session, history, message, collector(collected));
+        AgentResult result = runSession(session, message, collector(collected));
         ObjectNode body = JSON.createObjectNode();
         body.put("session", session);
         body.put("answer", result.answer == null ? "" : result.answer);
@@ -1049,8 +984,8 @@ public final class AgentServer implements AutoCloseable {
     }
 
     /** SSE：过程事件立刻落 socket，最后一条 final 收尾 */
-    private void chatStream(HttpExchange exchange, List<LlmMessage> history,
-                            String message, String session) throws Exception {
+    private void chatStream(HttpExchange exchange, String message, String session)
+            throws Exception {
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         exchange.getResponseHeaders().set("Cache-Control", "no-cache");
         exchange.sendResponseHeaders(200, 0);              // 0 = chunked，长度未知
@@ -1088,7 +1023,7 @@ public final class AgentServer implements AutoCloseable {
                     sseWrite(out, writeLock, event);
                 }
             };
-            AgentResult result = runSession(session, history, message, listener);
+            AgentResult result = runSession(session, message, listener);
             Map<String, Object> finalEvent = event("final");
             finalEvent.put("session", session);
             finalEvent.put("answer", result.answer == null ? "" : result.answer);
@@ -1221,14 +1156,6 @@ public final class AgentServer implements AutoCloseable {
 
     // ---------- 内部装配 ----------
 
-    private AgentService agent() {
-        AgentService service = ctx == null ? null : ctx.get("agent");
-        if (service == null) {
-            throw new IllegalStateException("agent service is not ready");
-        }
-        return service;
-    }
-
     private List<Tool> visibleTools() {
         ToolService tools = ctx == null ? null : ctx.get("agent.tools");
         return tools == null ? new ArrayList<Tool>() : tools.snapshot();
@@ -1259,26 +1186,6 @@ public final class AgentServer implements AutoCloseable {
         }
         return new OpenAiLlmClient(config.baseUrl(), config.appId(), config.model(), true,
                 config.maxTokens());
-    }
-
-    /**
-     * 会话历史：优先命中内存缓存，miss 时从 SQLite 加载问答主干
-     * （qa=1：用户问题与模型终答；工具过程只存档，不重发给模型）
-     */
-    private List<LlmMessage> session(String id) {
-        synchronized (sessionsLock) {
-            List<LlmMessage> cached = sessions.get(id);
-            if (cached != null) {
-                return cached;
-            }
-            if (sessions.size() >= config.maxSessions()) {
-                // 缓存上限：历史真正在库里，整体清空只影响下次访问多一次 DB 读
-                sessions.clear();
-            }
-            List<LlmMessage> history = memory.loadQaSync(id);
-            sessions.put(id, history);
-            return history;
-        }
     }
 
     // ---------- HTTP 工具 ----------
@@ -1484,8 +1391,6 @@ public final class AgentServer implements AutoCloseable {
                 + "（打满后强制收尾：不带工具再问一次出总结）");
         System.out.println("  --max-tokens <n>  单次响应的输出上限（max_tokens），默认 0 = 不下发、"
                 + "由网关决定；模型写大文件被截断时调大（如 8192）");
-        System.out.println("  --max-sessions <n> 内存会话缓存上限，默认 512"
-                + "（历史持久化在 <root>/memory.db，缓存清空不丢数据）");
         System.out.println("  --model <name>    模型名，默认 " + DEFAULT_MODEL);
         System.out.println("  --base-url <url>  OpenAI 兼容网关地址（无默认值；需设置环境变量 "
                 + ENV_BASE_URL + " 或本参数）");
@@ -1531,8 +1436,6 @@ public final class AgentServer implements AutoCloseable {
 
         /** 单次响应输出上限；0 = 不下发，由网关默认值决定（见 {@link #ENV_MAX_TOKENS}） */
         private int maxTokens;
-
-        private int maxSessions = 512;
 
         private boolean allowWrite;
 
@@ -1601,8 +1504,6 @@ public final class AgentServer implements AutoCloseable {
                     config.skillsDir = Paths.get(value(args, ++i, arg));
                 } else if ("--max-steps".equals(arg)) {
                     config.maxSteps = number(arg, value(args, ++i, arg));
-                } else if ("--max-sessions".equals(arg)) {
-                    config.maxSessions = number(arg, value(args, ++i, arg));
                 } else if ("--max-tokens".equals(arg)) {
                     config.maxTokens = number(arg, value(args, ++i, arg));
                 } else if ("--model".equals(arg)) {
@@ -1677,11 +1578,6 @@ public final class AgentServer implements AutoCloseable {
 
         public Config maxSteps(int maxSteps) {
             this.maxSteps = maxSteps;
-            return this;
-        }
-
-        public Config maxSessions(int maxSessions) {
-            this.maxSessions = maxSessions;
             return this;
         }
 
@@ -1814,10 +1710,6 @@ public final class AgentServer implements AutoCloseable {
         /** 单次响应输出上限；0 表示不下发，交给网关默认值 */
         public int maxTokens() {
             return maxTokens;
-        }
-
-        public int maxSessions() {
-            return maxSessions;
         }
 
         public boolean allowWrite() {

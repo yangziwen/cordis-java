@@ -215,7 +215,7 @@ call.finished().join();                  // 等 worker 停手，历史不再变
 result = new AgentResult("", StopReason.CANCELLED, steps, toolCalls);
 ```
 
-一个容易忽略的点：**取消后已产生的消息仍然落库**。保留已发生的事实，比丢弃半段对话更可控；`ConversationService` 明确写明了这个行为。
+一个容易忽略的点：**取消后已产生的消息仍然落库**。保留已发生的事实，比丢弃半段对话更可控；`SessionService` 把落库放在 `finally` 里，正是为了这一点。
 
 ## 7.9 两条通知通道
 
