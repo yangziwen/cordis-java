@@ -171,6 +171,34 @@
   @media (hover: none) { .node .go { opacity: 1; } }
   .tree .hint { padding: 4px 0 4px 18px; font-size: 12px; color: var(--dim); }
 
+  /* ---------- 确认框（替代 window.confirm） ---------- */
+  /* 不用原生 confirm 的两个原因：样式跟不上暗色主题；它会阻塞整个页面，
+     确认期间正在流式输出的内容会停住 */
+  #modal {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(15, 20, 28, .42);
+    opacity: 0; transition: opacity .14s ease;
+  }
+  #modal[hidden] { display: none; }
+  #modal.on { opacity: 1; }
+  .modal-box {
+    width: 380px; max-width: 92vw; padding: 18px 18px 14px;
+    background: var(--bg); color: var(--fg);
+    border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .28);
+    transform: translateY(6px) scale(.99); transition: transform .14s ease;
+  }
+  #modal.on .modal-box { transform: none; }
+  .modal-box h2 { margin: 0 0 6px; font-size: 15px; line-height: 1.4; }
+  .modal-box p { margin: 0; font-size: 13px; color: var(--dim); word-break: break-word; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .modal-actions button { padding: 6px 14px; font-size: 13px; }
+  #modal-ok { border-color: var(--accent); color: var(--accent); }
+  #modal-ok:hover:not(:disabled) { background: var(--accent-weak); }
+  #modal-ok.danger { border-color: var(--errfg); color: var(--errfg); }
+  #modal-ok.danger:hover:not(:disabled) { background: var(--err); }
+
   /* 窄屏：左栏改成横向滚动的条；文件树收成右侧抽屉，由 header 的「文件」按钮唤起 */
   @media (max-width: 960px) {
     aside.files {
@@ -227,6 +255,18 @@
   </aside>
 </div>
 
+<div id="modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true"
+       aria-labelledby="modal-title" aria-describedby="modal-text">
+    <h2 id="modal-title"></h2>
+    <p id="modal-text"></p>
+    <div class="modal-actions">
+      <button id="modal-cancel" type="button">取消</button>
+      <button id="modal-ok" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
 <script src="/vendor/marked.umd.js"></script>
 <script>
 (function () {
@@ -244,6 +284,11 @@
   var treeBox = document.getElementById('tree');
   var treeRootLabel = document.getElementById('tree-root');
   var refreshBtn = document.getElementById('refresh');
+  var modal = document.getElementById('modal');
+  var modalTitle = document.getElementById('modal-title');
+  var modalText = document.getElementById('modal-text');
+  var modalOk = document.getElementById('modal-ok');
+  var modalCancel = document.getElementById('modal-cancel');
 
   var KEY = 'cordis.session';
   var session = localStorage.getItem(KEY) || ('web-' + Math.random().toString(36).slice(2, 8));
@@ -693,7 +738,65 @@
     addTurn('系统', 'bot').bubble.textContent = text;
   }
 
-  // /reset 同时清库内记录与内存缓存；返回 promise 供两种入口复用
+  // ---------- 确认框 ----------
+
+  var modalDone = null;        // 当前等待中的 resolve，同一时刻只允许一个
+  var modalPrevFocus = null;
+
+  // 收场：隐藏、还原焦点、把结果交给调用方
+  function settleConfirm(ok) {
+    if (!modalDone) return;
+    var done = modalDone;
+    modalDone = null;
+    modal.hidden = true;
+    modal.classList.remove('on');
+    if (modalPrevFocus && modalPrevFocus.focus) modalPrevFocus.focus();
+    modalPrevFocus = null;
+    done(ok);
+  }
+
+  /**
+   * 页面内确认框：返回 Promise<boolean>。
+   * opts: { title, text, ok, cancel, danger }
+   */
+  function confirmDialog(opts) {
+    opts = opts || {};
+    if (modalDone) settleConfirm(false);   // 理论上不会叠加，防御一下
+    modalTitle.textContent = opts.title || '请确认';
+    modalText.textContent = opts.text || '';
+    modalOk.textContent = opts.ok || '确定';
+    modalCancel.textContent = opts.cancel || '取消';
+    modalOk.classList.toggle('danger', !!opts.danger);
+    modalPrevFocus = document.activeElement;
+    modal.hidden = false;
+    void modal.offsetWidth;                // 先落到透明态，再切 on 才有过渡
+    modal.classList.add('on');
+    // 危险操作把焦点给「取消」：默认回车不该把会话删了
+    (opts.danger ? modalCancel : modalOk).focus();
+    return new Promise(function (resolve) {
+      modalDone = resolve;
+    });
+  }
+
+  modalCancel.addEventListener('click', function () { settleConfirm(false); });
+  modalOk.addEventListener('click', function () { settleConfirm(true); });
+  // 点遮罩（而不是框内）也算取消
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal) settleConfirm(false);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (modal.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      settleConfirm(false);
+    } else if (e.key === 'Tab') {
+      // 只有两个按钮：把焦点圈在框里，别跑到背后的页面上
+      e.preventDefault();
+      (document.activeElement === modalOk ? modalCancel : modalOk).focus();
+    }
+  });
+
+  // /reset 删除库内历史；返回 promise 供两种入口复用
   function resetSession(id) {
     return fetch('/reset', {
       method: 'POST',
@@ -707,20 +810,28 @@
 
   // 列表里的 ×：删除该会话；如果删的正是当前会话，顺手换一个新的
   function deleteSession(id) {
-    if (busy || !window.confirm('删除会话「' + id + '」的全部历史？不可撤销。')) return;
-    resetSession(id).then(function () {
-      sessionList = sessionList.filter(function (item) {
-        return item.id !== id;
+    if (busy) return;
+    confirmDialog({
+      title: '删除会话',
+      text: '会话「' + id + '」的全部历史将被删除，不可撤销。',
+      ok: '删除',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      resetSession(id).then(function () {
+        sessionList = sessionList.filter(function (item) {
+          return item.id !== id;
+        });
+        if (id === session) {
+          logBox.innerHTML = '';
+          applySession(genId());
+        } else {
+          renderSessions();
+        }
+        note('已删除会话 ' + id + '。');
+      }).catch(function (e) {
+        note('删除失败：' + (e.message || e));
       });
-      if (id === session) {
-        logBox.innerHTML = '';
-        applySession(genId());
-      } else {
-        renderSessions();
-      }
-      note('已删除会话 ' + id + '。');
-    }).catch(function (e) {
-      note('删除失败：' + (e.message || e));
     });
   }
 
@@ -802,13 +913,21 @@
   stopBtn.addEventListener('click', stopRun);
 
   resetBtn.addEventListener('click', function () {
-    if (busy || !window.confirm('删除会话 ' + session + ' 的历史？')) return;
-    resetSession(session).then(function () {
-      logBox.innerHTML = '';
-      note('已清空会话 ' + session + '，可以继续在这里提问。');
-      loadSessions();
-    }).catch(function (e) {
-      note('清空失败：' + (e.message || e));
+    if (busy) return;
+    confirmDialog({
+      title: '清空历史',
+      text: '会话「' + session + '」的历史将被删除，不可撤销。',
+      ok: '清空',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      resetSession(session).then(function () {
+        logBox.innerHTML = '';
+        note('已清空会话 ' + session + '，可以继续在这里提问。');
+        loadSessions();
+      }).catch(function (e) {
+        note('清空失败：' + (e.message || e));
+      });
     });
   });
 
