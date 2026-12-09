@@ -41,17 +41,15 @@ import cordis.agent.LlmClient;
 import cordis.agent.LlmMessage;
 import cordis.agent.MemoryPlugin;
 import cordis.agent.SessionInfo;
-import cordis.agent.SessionPlugin;
 import cordis.agent.SessionService;
+import cordis.agent.kit.AgentKitPlugin;
+import cordis.agent.kit.HttpKitPlugin;
 import cordis.agent.SystemProvider;
 import cordis.agent.Tool;
 import cordis.agent.ToolComponent;
 import cordis.agent.ToolService;
 import cordis.agent.browser.BrowserTools;
-import cordis.agent.fs.FileSystemTools;
-import cordis.agent.http.HttpTools;
 import cordis.agent.llm.OpenAiLlmClient;
-import cordis.agent.skill.SkillTools;
 import cordis.browser.BrowserPlugin;
 import cordis.browser.BrowserService;
 import cordis.core.Context;
@@ -62,7 +60,6 @@ import cordis.fs.FileEntry;
 import cordis.fs.FileSystemPlugin;
 import cordis.fs.FileSystemService;
 import cordis.http.HttpAccessPolicy;
-import cordis.http.HttpPlugin;
 import cordis.skill.SkillPlugin;
 import cordis.skill.SkillService;
 import cordis.sqlite.SqlitePlugin;
@@ -290,30 +287,20 @@ public final class AgentServer implements AutoCloseable {
                 String base = config.system() == null ? BASE_SYSTEM : config.system();
                 return section.isEmpty() ? base : base + "\n\n" + section;
             };
-            fibers.add(ctx.registry.use(AgentPlugin.INSTANCE,
+            // 核心套装：agent + 会话层 + 文件工具 + 技能工具，一次装齐。
+            // 「什么算一个能跑的 agent」这条知识收在 kit 里，宿主不再逐根装配
+            fibers.add(ctx.registry.use(AgentKitPlugin.INSTANCE,
                     Maps.of("llm", llm, "maxSteps", config.maxSteps(), "system", system,
                             "statsEnabled", config.debug()),
-                    null).await().join());
-            // 会话层：memory 负责存取，agent 负责跑 loop，本插件把两者组合成
-            // 「读历史 → 跑 loop → 落库」的一条链，依赖由 inject 声明、顺序无关
-            fibers.add(ctx.registry.use(SessionPlugin.INSTANCE,
-                    Maps.of(), Maps.of("agent", true, "memory", true)).await().join());
-            fibers.add(ctx.registry.use(FileSystemTools.INSTANCE,
-                    Maps.of(), Maps.of("filesystem", true, "agent.tools", true))
+                    Maps.of("filesystem", true, "skills", true, "memory", true))
                     .await().join());
-            fibers.add(ctx.registry.use(SkillTools.INSTANCE,
-                    Maps.of(), Maps.of("skills", true, "agent.tools", true)).await().join());
-            // http 工具按策略装配：没配白名单就不装——模型看不到用不了的工具，
-            // 也少占 system 里的 function 定义预算
-            if (config.httpAccess() != null) {
-                fibers.add(ctx.registry.use(HttpPlugin.INSTANCE, Maps.of(), null)
-                        .await().join());
-                fibers.add(ctx.registry.use(HttpTools.INSTANCE,
-                        Maps.of("policy", config.httpAccess(),
-                                "timeoutMs", config.httpTimeoutMs(),
-                                "maxResponseBytes", config.httpMaxResponseBytes()),
-                        Maps.of("http", true, "agent.tools", true)).await().join());
-            }
+            // http 能力：policy 为空时 kit 自己空转——模型看不到出网工具，
+            // 也省掉两个 function 定义在 system 里的预算
+            fibers.add(ctx.registry.use(HttpKitPlugin.INSTANCE,
+                    Maps.of("policy", config.httpAccess(),
+                            "timeoutMs", config.httpTimeoutMs(),
+                            "maxResponseBytes", config.httpMaxResponseBytes()),
+                    Maps.of("agent.tools", true)).await().join());
             // 浏览器要真的渲染任意站点、执行页面脚本，所以同样只在显式开关下装；
             // 导航闸门与 http 工具共用 --allow-host，一套白名单管两种出网方式
             if (config.browser()) {

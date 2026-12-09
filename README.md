@@ -158,7 +158,7 @@ graph TD
 | `cordis.fs` | 能力 | `FileSystemService` `FileSystemPlugin` `PathScope` `ApprovalGate` |
 | `cordis.skill` | 能力 | `SkillService` `SkillPlugin` `Skill` |
 | `cordis.browser` | 能力 | `BrowserService` `BrowserPlugin` `PageSnapshot` |
-| `cordis.agent` | 编排 | `AgentService` `ToolService` `SessionService` `MemoryService` + 三个插件 |
+| `cordis.agent` | 编排 | `AgentService` `ToolService` `SessionService` `MemoryService` + 插件与套装（`kit`） |
 | `cordis.agent.llm` | wire | `OpenAiLlmClient` |
 | `cordis.agent.fs / http / browser / skill` | 适配 | 各工具类 + `*Tools` 组件 |
 | `cordis.app` | 应用 | `AgentServer` `AgentCli` `WorkspaceInitializer` |
@@ -644,6 +644,9 @@ AgentResult result = agent.run(Collections.emptyList(), "读一下 README.md").c
 
 > `cordis.agent.fs` 中的具体工具类（`ReadFileTool` 等）为包私有，统一由
 > `FileSystemTools` 注册；新增自定义工具时，实现 `Tool` 并由 `ToolComponent` 包装。
+>
+> 想一次装齐 agent + 会话层 + 文件/技能工具，用 `AgentKitPlugin`；出网能力用
+> `HttpKitPlugin`（`policy` 为空时它自己不装任何东西）。
 
 ---
 

@@ -12,18 +12,22 @@ fibers.add(ctx.registry.use(FileSystemPlugin.INSTANCE, ..., null).await().join()
 fibers.add(ctx.registry.use(SkillPlugin.INSTANCE, ..., null).await().join());
 fibers.add(ctx.registry.use(SqlitePlugin.INSTANCE, ..., null).await().join());
 fibers.add(ctx.registry.use(MemoryPlugin.INSTANCE, ..., inject("sqlite")).await().join());
-fibers.add(ctx.registry.use(AgentPlugin.INSTANCE, ..., null).await().join());
-fibers.add(ctx.registry.use(FileSystemTools.INSTANCE, ..., inject("filesystem","agent.tools")).await().join());
-fibers.add(ctx.registry.use(SkillTools.INSTANCE, ..., inject("skills","agent.tools")).await().join());
-if (config.httpAccess() != null) { /* HttpPlugin + HttpTools */ }
+// 套装：agent + 会话层 + 文件工具 + 技能工具，一次装齐
+fibers.add(ctx.registry.use(AgentKitPlugin.INSTANCE, ...,
+        inject("filesystem", "skills", "memory")).await().join());
+// 套装自带开关：policy 为空时它自己不装任何东西（模型看不到出网工具）
+fibers.add(ctx.registry.use(HttpKitPlugin.INSTANCE, ...,
+        inject("agent.tools")).await().join());
 if (config.browser())            { /* BrowserPlugin + BrowserTools */ }
 ```
 
-三个要点：
+四个要点：
 
 **`.await().join()` 让装配变成显式的顺序。** 第二章说过依赖驱动可以容忍任意顺序，但服务启动最好还是"装好了再往下走"——启动失败要在启动阶段暴露，而不是运行到第三次对话才发现 memory 没起来。
 
-**可选能力用 `if` 包起来。** 没配白名单就没有 http 工具。这不是配置开关，是**装配开关**：不装的东西不存在，模型看不到、不占预算、也没有被误用的可能。
+**可选能力是装配开关，不是配置开关。** 没配白名单就没有 http 工具——不装的东西不存在，模型看不到、不占预算、也没有被误用的可能。区别只在于开关放在哪：`HttpKitPlugin` 把这条判断收进自己内部（`policy` 为空就立即 ACTIVE 但什么都不装），宿主于是无条件 use 它，不必再写 `if`。
+
+**成套能力做成 kit。** "一个能跑的 agent 需要哪几根 fiber"是知识，不该在每个宿主里重复一遍。`AgentKitPlugin` 装四根（agent / sessions / agent.fs / agent.skills），并通过 `Kits.ready` 逐个 await 后核对状态：**kit 是 ACTIVE 就保证这四根都 ACTIVE**，否则 kit 自己 FAILED 并把卡住的那根报出来。卸载同样整体生效——子 fiber 已注册成 kit fiber 的 effect，`dispose()` 一次级联摘干净。
 
 **每个 fiber 都记着。** `fibers` 列表在 `stop()` 时逆序 dispose，整个进程优雅收摊。
 
@@ -33,7 +37,7 @@ if (config.browser())            { /* BrowserPlugin + BrowserTools */ }
 |---|---|---|
 | GET | `/health` | 模型、记忆文件、可见工具、技能数、写入策略、会话数、http/browser 状态 |
 | POST | `/chat` | `{"session","message","stream"}` → 一次性 JSON 或 SSE |
-| POST | `/reset` | 删除该会话的库内历史与内存缓存 |
+| POST | `/reset` | 删除该会话的库内历史（等当前轮次跑完再删，避免被落库写回） |
 | POST | `/stop` | 打断该会话正在跑的一轮（`stopping:false` = 当时没在跑） |
 | POST | `/history` | 回放问答主干（qa=1） |
 | GET | `/files?path=...` | 列一层目录（不递归），供网页右侧文件树按需展开 |
