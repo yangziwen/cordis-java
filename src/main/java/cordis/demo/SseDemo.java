@@ -60,7 +60,7 @@ public final class SseDemo {
 
         Context root = Context.root();
         Fiber httpFiber = root.registry.use(HttpPlugin.INSTANCE,
-                Maps.of("connectTimeoutMs", 2000, "streamReadTimeoutMs", 0), null).await().join();
+                Maps.of("connectTimeoutMs", 2000, "streamReadTimeoutMs", 0)).await().join();
 
         startProbe(root);
 

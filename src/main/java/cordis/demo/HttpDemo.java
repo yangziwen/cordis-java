@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -21,6 +22,7 @@ import cordis.http.HttpPlugin;
 import cordis.http.HttpResponse;
 import cordis.http.HttpService;
 import cordis.util.Maps;
+import cordis.util.Sets;
 
 /**
  * HTTP 插件演示：全部请求打向本地启动的 JDK HttpServer，不依赖外网。
@@ -52,6 +54,12 @@ public class HttpDemo {
             return "fetcher";
         }
 
+        /** 依赖 http：声明在组件上，所以 http 被移除/重装时本组件自动卸载/重载 */
+        @Override
+        public Set<String> inject() {
+            return Sets.of("http");
+        }
+
         @Override
         public Disposable apply(Context ctx, Map<String, Object> config) {
             final String base = String.valueOf(config.get("base"));
@@ -80,9 +88,9 @@ public class HttpDemo {
 
         final Context root = Context.root();
         final Fiber httpFiber = root.registry.use(HttpPlugin.INSTANCE,
-                Maps.of("connectTimeoutMs", 2000, "maxRequests", 64), null);
+                Maps.of("connectTimeoutMs", 2000, "maxRequests", 64));
         final Fiber fetcherFiber = root.registry.use(
-                root.extend(), new Fetcher(), Maps.of("base", base), Maps.of("http", true));
+                root.extend(), new Fetcher(), Maps.of("base", base));
 
         httpFiber.await().join();
         fetcherFiber.await().join();
@@ -117,7 +125,7 @@ public class HttpDemo {
         root.scheduler.awaitIdle();
         System.out.println("   移除 http 后: fetcher = " + fetcherFiber + "  (等依赖)");
         Fiber httpAgain = root.registry.use(HttpPlugin.INSTANCE,
-                Maps.of("connectTimeoutMs", 2000), null);
+                Maps.of("connectTimeoutMs", 2000));
         httpAgain.await().join();
         Thread.sleep(200);
         System.out.println("   重新装配后:   fetcher = " + fetcherFiber

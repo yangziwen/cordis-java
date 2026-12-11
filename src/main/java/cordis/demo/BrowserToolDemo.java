@@ -77,15 +77,13 @@ public final class BrowserToolDemo {
 
         final Context ctx = Context.root();
         final Fiber agentFiber = ctx.registry.use(AgentPlugin.INSTANCE,
-                Maps.of("llm", unusedLlm()), null).await().join();
+                Maps.of("llm", unusedLlm())).await().join();
         final Fiber browserFiber = ctx.registry.use(BrowserPlugin.INSTANCE,
                 Maps.of("policy", HttpAccessPolicy.hosts("127.0.0.1:" + port),
                         "channel", "chrome",
                         "screenshotDir", shots.toString(),
-                        "snapshotChars", 8000),
-                null).await().join();
-        final Fiber toolsFiber = ctx.registry.use(BrowserTools.INSTANCE, Maps.of(),
-                Maps.of("browser", true, "agent.tools", true)).await().join();
+                        "snapshotChars", 8000)).await().join();
+        final Fiber toolsFiber = ctx.registry.use(BrowserTools.INSTANCE, Maps.of()).await().join();
 
         try {
             final ToolService tools = ctx.get("agent.tools");

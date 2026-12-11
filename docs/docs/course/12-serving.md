@@ -8,20 +8,21 @@
 
 ```java
 ctx = Context.root();
-fibers.add(ctx.registry.use(FileSystemPlugin.INSTANCE, ..., null).await().join());
-fibers.add(ctx.registry.use(SkillPlugin.INSTANCE, ..., null).await().join());
-fibers.add(ctx.registry.use(SqlitePlugin.INSTANCE, ..., null).await().join());
-fibers.add(ctx.registry.use(MemoryPlugin.INSTANCE, ..., inject("sqlite")).await().join());
+fibers.add(ctx.registry.use(FileSystemPlugin.INSTANCE, ...).await().join());
+fibers.add(ctx.registry.use(SkillPlugin.INSTANCE, ...).await().join());
+fibers.add(ctx.registry.use(SqlitePlugin.INSTANCE, ...).await().join());
+// 依赖 sqlite 由 MemoryPlugin.inject() 声明，这里只给配置
+fibers.add(ctx.registry.use(MemoryPlugin.INSTANCE, Maps.of()).await().join());
 // 套装：agent + 会话层 + 文件工具 + 技能工具，一次装齐
-fibers.add(ctx.registry.use(AgentKitPlugin.INSTANCE, ...,
-        inject("filesystem", "skills", "memory")).await().join());
+fibers.add(ctx.registry.use(AgentKitPlugin.INSTANCE, ...).await().join());
 // 套装自带开关：policy 为空时它自己不装任何东西（模型看不到出网工具）
-fibers.add(ctx.registry.use(HttpKitPlugin.INSTANCE, ...,
-        inject("agent.tools")).await().join());
+fibers.add(ctx.registry.use(HttpKitPlugin.INSTANCE, ...).await().join());
 if (config.browser())            { /* BrowserPlugin + BrowserTools */ }
 ```
 
 四个要点：
+
+**依赖不在装配处。** 每条 `use(...)` 只带配置，`filesystem` / `sqlite` / `agent.tools` 这些依赖由组件自己的 `inject()` 声明。装配清单因此只回答"装哪些、给什么配置"，不再重复每个插件的依赖知识——`ToolComponent` 的十个实例共用一条 `agent.tools` 声明，漏写也就无从谈起。
 
 **`.await().join()` 让装配变成显式的顺序。** 第二章说过依赖驱动可以容忍任意顺序，但服务启动最好还是"装好了再往下走"——启动失败要在启动阶段暴露，而不是运行到第三次对话才发现 memory 没起来。
 

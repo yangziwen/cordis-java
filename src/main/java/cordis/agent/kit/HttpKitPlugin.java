@@ -3,6 +3,7 @@ package cordis.agent.kit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import cordis.agent.http.HttpTools;
 import cordis.core.Component;
@@ -13,6 +14,7 @@ import cordis.core.Promise;
 import cordis.http.HttpAccessPolicy;
 import cordis.http.HttpPlugin;
 import cordis.util.Maps;
+import cordis.util.Sets;
 
 /**
  * HTTP 能力套装：把「{@code http} 服务 + {@code http_get/http_post} 两个工具」
@@ -20,8 +22,7 @@ import cordis.util.Maps;
  *
  * <pre>
  *   // 有白名单 → 装；没有 → 什么也不装（模型连 function 定义都看不到）
- *   root.registry.use(HttpKitPlugin.INSTANCE,
- *           Maps.of("policy", policy), Maps.of("agent.tools", true)).await().join();
+ *   root.registry.use(HttpKitPlugin.INSTANCE, Maps.of("policy", policy)).await().join();
  * </pre>
  *
  * <p>{@code policy} 缺失或不是 {@link HttpAccessPolicy} 时，本 kit 立即进入
@@ -56,6 +57,15 @@ public final class HttpKitPlugin implements Component {
     }
 
     /**
+     * 工具要挂到 {@code agent.tools} 上，所以宿主必须先有 agent；
+     * {@code http} 由本 kit 自己装，不需要对外声明。
+     */
+    @Override
+    public Set<String> inject() {
+        return Sets.of("agent.tools");
+    }
+
+    /**
      * 套装只走异步路径：装载要等子 fiber 就绪，这是个跨主循环回合的过程。
      * 覆写 {@link #applyAsync} 后框架不会调用这里，留着只是为了满足
      * {@link Component} 的函数式接口形状。
@@ -74,9 +84,8 @@ public final class HttpKitPlugin implements Component {
             });
         }
         List<Fiber> children = new ArrayList<Fiber>();
-        children.add(ctx.registry.use(ctx, HttpPlugin.INSTANCE, config, null));
-        children.add(ctx.registry.use(ctx, HttpTools.INSTANCE, config,
-                Maps.of("http", true, "agent.tools", true)));
+        children.add(ctx.registry.use(ctx, HttpPlugin.INSTANCE, config));
+        children.add(ctx.registry.use(ctx, HttpTools.INSTANCE, config));
         return Kits.ready(ctx, getName(), children);
     }
 

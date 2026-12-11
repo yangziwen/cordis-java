@@ -53,16 +53,15 @@ public final class HttpToolDemo {
         final String base = "http://127.0.0.1:" + port;
 
         final Context ctx = Context.root();
-        final Fiber httpFiber = ctx.registry.use(HttpPlugin.INSTANCE, Maps.of(), null)
+        final Fiber httpFiber = ctx.registry.use(HttpPlugin.INSTANCE, Maps.of())
                 .await().join();
         // 本 demo 直接调工具、不跑 loop；装 agent 只为拿到它提供的 agent.tools 服务
         final Fiber agentFiber = ctx.registry.use(AgentPlugin.INSTANCE,
-                Maps.of("llm", unusedLlm()), null).await().join();
+                Maps.of("llm", unusedLlm())).await().join();
         final ToolService tools = ctx.get("agent.tools");
         final Fiber toolFiber = ctx.registry.use(HttpTools.INSTANCE,
                 Maps.of("policy", HttpAccessPolicy.hosts("127.0.0.1:" + port),
-                        "maxResponseBytes", MAX_RESPONSE_BYTES),
-                Maps.of("http", true, "agent.tools", true)).await().join();
+                        "maxResponseBytes", MAX_RESPONSE_BYTES)).await().join();
 
         try {
             failures += ok("hosts(\"*\") 放行任意主机并标记全开", () -> {

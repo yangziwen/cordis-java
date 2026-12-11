@@ -34,35 +34,36 @@ import cordis.util.Maps;
  */
 public class SqliteDemo {
 
-    /** 数据访问组件：声明依赖 sqlite（声明在 use() 的 inject 参数里，见 main） */
-    static final Component USER_REPO = Component.named("user-repo", (ctx, config) -> {
-        SqliteService db = ctx.get("sqlite");
-        System.out.println("[user-repo] started with " + db);
+    /** 数据访问组件：依赖 sqlite，用 requires 把声明和 lambda 实现包在一起 */
+    static final Component USER_REPO = Component.requires(
+            Component.named("user-repo", (ctx, config) -> {
+                SqliteService db = ctx.get("sqlite");
+                System.out.println("[user-repo] started with " + db);
 
-        // 监听器是 repo fiber 的 effect：repo 卸载时自动解绑，重载时重新注册。
-        // JDBC 查询是阻塞的 → offload 到扩展池，返回 Promise；
-        // 事件系统会等待 Promise 结算（异步感知派发）。
-        ctx.on("user-created", args -> ctx.scheduler.offload(() -> {
-            Map<String, Object> row = db.queryOne(
-                    "SELECT id, name, age FROM users WHERE id = ?", args[0]);
-            System.out.println("[user-repo] user-created -> " + row
-                    + "  (on " + Thread.currentThread().getName() + ")");
-            return null;
-        }));
-        return null;
-    });
+                // 监听器是 repo fiber 的 effect：卸载时自动解绑，重载时重新注册。
+                // JDBC 查询是阻塞的 → offload 到扩展池，返回 Promise；
+                // 事件系统会等待 Promise 结算（异步感知派发）。
+                ctx.on("user-created", args -> ctx.scheduler.offload(() -> {
+                    Map<String, Object> row = db.queryOne(
+                            "SELECT id, name, age FROM users WHERE id = ?", args[0]);
+                    System.out.println("[user-repo] user-created -> " + row
+                            + "  (on " + Thread.currentThread().getName() + ")");
+                    return null;
+                }));
+                return null;
+            }), "sqlite");
 
     public static void main(String[] argv) {
         Context root = Context.root();
 
         // 1. 先加载数据访问组件：sqlite 服务尚不存在 → 停在 PENDING
         Fiber repoFiber = root.registry.use(USER_REPO,
-                Maps.of(), Maps.of("sqlite", null));
+                Maps.of());
         System.out.println("repoFiber = " + repoFiber + "   (等待 sqlite 服务...)");
 
         // 2. 加载 SQLite 插件（内存库）→ 服务注册 → repo 自动激活
         Fiber dbFiber = root.registry.use(SqlitePlugin.INSTANCE,
-                Maps.of("url", "jdbc:sqlite::memory:"), Maps.of());
+                Maps.of("url", "jdbc:sqlite::memory:"));
         System.out.println("dbFiber   = " + dbFiber);
 
         // 编排层等待两根 fiber 就绪（对应 await fiber）
@@ -109,7 +110,7 @@ public class SqliteDemo {
         //    所以这里必须 await() 等待重新挂载完成
         System.out.println("\n-- registry.use(\"sqlite\") again --");
         Fiber dbFiber2 = root.registry.use(SqlitePlugin.INSTANCE,
-                Maps.of("url", "jdbc:sqlite::memory:"), Maps.of());
+                Maps.of("url", "jdbc:sqlite::memory:"));
         dbFiber2.await().join();
         root.scheduler.awaitIdle();
         System.out.println("dbFiber2  = " + dbFiber2);

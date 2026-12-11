@@ -117,7 +117,7 @@ public final class AgentHardeningDemo {
         Path dbFile = Files.createTempFile("cordis-tx-", ".db");
         Context root = Context.root();
         Fiber sqliteFiber = root.registry.use(SqlitePlugin.INSTANCE,
-                Maps.of("url", "jdbc:sqlite:" + dbFile.toAbsolutePath()), null).await().join();
+                Maps.of("url", "jdbc:sqlite:" + dbFile.toAbsolutePath())).await().join();
         try {
             SqliteService db = root.get("sqlite");
             db.execute("CREATE TABLE account (id TEXT PRIMARY KEY)");
@@ -158,12 +158,11 @@ public final class AgentHardeningDemo {
         Path dbFile = Files.createTempFile("cordis-repair-", ".db");
         Context root = Context.root();
         Fiber sqliteFiber = root.registry.use(SqlitePlugin.INSTANCE,
-                Maps.of("url", "jdbc:sqlite:" + dbFile.toAbsolutePath()), null).await().join();
+                Maps.of("url", "jdbc:sqlite:" + dbFile.toAbsolutePath())).await().join();
         Fiber memoryFiber = null;
         Disposable hook = null;
         try {
-            memoryFiber = root.registry.use(MemoryPlugin.INSTANCE,
-                    Maps.of(), Maps.of("sqlite", true)).await().join();
+            memoryFiber = root.registry.use(MemoryPlugin.INSTANCE, Maps.of()).await().join();
             MemoryService memory = root.get("memory");
 
             // 模拟外部直接写库 / 早期没有事务的版本：assistant 声明了调用，
@@ -359,10 +358,9 @@ public final class AgentHardeningDemo {
         List<Fiber> fibers = new ArrayList<>();
         try {
             fibers.add(root.registry.use(AgentPlugin.INSTANCE,
-                    Maps.of("llm", llm, "maxSteps", maxSteps), null).await().join());
+                    Maps.of("llm", llm, "maxSteps", maxSteps)).await().join());
             for (Tool tool : tools) {
-                fibers.add(root.registry.use(new ToolComponent(tool), Maps.of(),
-                        Maps.of("agent.tools", true)).await().join());
+                fibers.add(root.registry.use(new ToolComponent(tool), Maps.of()).await().join());
             }
             AgentService agent = root.get("agent");
             List<LlmMessage> history = new ArrayList<>();

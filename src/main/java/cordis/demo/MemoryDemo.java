@@ -42,7 +42,7 @@ public final class MemoryDemo {
 
         try {
             Fiber sqliteFiber = root.registry.use(SqlitePlugin.INSTANCE,
-                    Maps.of("url", url), null).await().join();
+                    Maps.of("url", url)).await().join();
             try {
                 List<Fiber> business = assembleBusiness(root);
                 sectionFirstTurns(root);
@@ -77,11 +77,11 @@ public final class MemoryDemo {
     private static List<Fiber> assembleBusiness(Context root) {
         List<Fiber> fibers = new ArrayList<>();
         fibers.add(root.registry.use(MemoryPlugin.INSTANCE,
-                Maps.of(), Maps.of("sqlite", true)).await().join());
+                Maps.of()).await().join());
         fibers.add(root.registry.use(AgentPlugin.INSTANCE,
-                Maps.of("llm", new RememberLlm(), "maxSteps", 4), null).await().join());
+                Maps.of("llm", new RememberLlm(), "maxSteps", 4)).await().join());
         fibers.add(root.registry.use(SessionPlugin.INSTANCE,
-                Maps.of(), Maps.of("agent", true, "memory", true)).await().join());
+                Maps.of()).await().join());
         return fibers;
     }
 

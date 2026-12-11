@@ -36,7 +36,9 @@ public class Registry {
 
     /**
      * 对应 registry.use()（TS 中通过 Proxy 绑定 thisArg）：在指定上下文上
-     * 实例化一个插件，返回其 Fiber。组件名取自 component.getName()。
+     * 实例化一个插件，返回其 Fiber。组件名与依赖清单都取自组件定义本身
+     * （{@link Component#getName()} / {@link Component#inject()}）——装配处只
+     * 决定「装哪一个、给它什么配置」。
      *
      * caller 决定两件事：
      * 1. fiber 的专属上下文是 caller 的子节点，因此 caller 分支上的
@@ -48,13 +50,12 @@ public class Registry {
      * 主循环上读写。
      */
     public Fiber use(final Context caller, final Component component,
-                     Map<String, Object> config, Map<String, Object> inject) {
+                     Map<String, Object> config) {
         final String name = nameOf(component);
         // Fiber 构造只动自己新派生的上下文，不触碰任何共享表：
         // 因此可以在任意线程安全地创建并立即返回给调用方。
         final Fiber fiber = new Fiber(caller, name, component,
-                config == null ? Collections.<String, Object>emptyMap() : config,
-                inject == null ? Collections.<String, Object>emptyMap() : inject);
+                config == null ? Collections.<String, Object>emptyMap() : config);
         // 档案登记与挂载全部收敛到主循环：internal / runtime.fibers 是主循环
         // 侧（onServiceChanged 遍历）与本调用共用的可变结构，跨线程写会丢更新。
         ctx.scheduler.execute(() -> {
@@ -78,13 +79,12 @@ public class Registry {
      * 否则隔离标签不会生效。
      */
     public Fiber use(Component component,
-                     Map<String, Object> config, Map<String, Object> inject) {
-        return use(ctx, component, config, inject);
+                     Map<String, Object> config) {
+        return use(ctx, component, config);
     }
 
     public Fiber use(Component component) {
-        return use(ctx, component, Collections.<String, Object>emptyMap(),
-                Collections.<String, Object>emptyMap());
+        return use(ctx, component, Collections.<String, Object>emptyMap());
     }
 
     /** 解析组件名，对应 component.name；匿名组件退化为 "anonymous" */
@@ -104,7 +104,7 @@ public class Registry {
     void onServiceChanged(String name) {
         for (Runtime runtime : new ArrayList<>(internal.values())) {
             for (Fiber fiber : new ArrayList<>(runtime.fibers)) {
-                if (fiber.inject.containsKey(name)) {
+                if (fiber.inject.contains(name)) {
                     fiber.onDependenciesChanged();
                 }
             }

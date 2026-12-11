@@ -52,18 +52,19 @@ public class LifecycleDemo {
     });
 
     /**
-     * server 插件：inject 声明依赖 database，apply 里注册一个监听器——
-     * 它记进 fiber #2 的 disposables，卸载时自动解绑（本演示不派发事件）。
+     * server 插件：依赖 database（lambda 挂不上 inject()，用 requires 一起包住），
+     * apply 里注册一个监听器——它记进 fiber #2 的 disposables，卸载时自动解绑。
      */
-    static final Component SERVER = Component.named("server", (ctx, config) -> {
-        DatabaseService db = ctx.get("database");
-        System.out.println("    [server] apply -> database = " + db);
-        ctx.on("request", args -> {
-            System.out.println("    [server] " + db + " <- " + args[0]);
-            return null;
-        });
-        return null;
-    });
+    static final Component SERVER = Component.requires(
+            Component.named("server", (ctx, config) -> {
+                DatabaseService db = ctx.get("database");
+                System.out.println("    [server] apply -> database = " + db);
+                ctx.on("request", args -> {
+                    System.out.println("    [server] " + db + " <- " + args[0]);
+                    return null;
+                });
+                return null;
+            }), "database");
 
     static void step(int n, String text) {
         System.out.printf("第 %2d 步  %s%n", n, text);
@@ -79,8 +80,7 @@ public class LifecycleDemo {
         // 2-4. use(DATABASE) 立即返回：档案登记、ctx #1 = root.extend()、
         //      fiber #1 构造为 PENDING，整根生命周期登记成 root fiber 的一项
         //      effect（label 为 registry.use(database)），挂载投递到主循环
-        Fiber fiber1 = root.registry.use(DATABASE,
-                Maps.of("url", "mysql://prod:3306/app"), Maps.of());
+        Fiber fiber1 = root.registry.use(DATABASE, Maps.of("url", "mysql://prod:3306/app"));
         step(2, "registry.use(DATABASE) -> " + fiber1
                 + "（返回时档案与挂载都还在主循环队列上）");
         step(3, "ctx #1 = root.extend(), ctx #1.parent == root -> "
@@ -92,9 +92,9 @@ public class LifecycleDemo {
         step(6, "provide(\"database\") -> root.get = " + root.get("database"));
         step(7, "fiber #1 " + fiber1 + "   registry.size() = " + root.registry.size());
 
-        // 8. use(SERVER, inject database)：fiber #2 与 ctx #2 就位，
+        // 8. use(SERVER)：依赖 database 由 SERVER 自己声明，fiber #2 与 ctx #2 就位，
         //    此刻还没轮到主循环执行，所以是 PENDING
-        Fiber fiber2 = root.registry.use(SERVER, Maps.of(), Maps.of("database", null));
+        Fiber fiber2 = root.registry.use(SERVER, Maps.of());
         step(8, "registry.use(SERVER) -> " + fiber2
                 + ", ctx #2.parent == root -> " + (fiber2.ctx.parent == root));
 
@@ -117,8 +117,7 @@ public class LifecycleDemo {
                 + "（database 的档案已摘掉，server 的还在）");
 
         // 14. 重新 use(DATABASE)：fiber #3、新服务实例，广播再次唤醒 fiber #2
-        Fiber fiber3 = root.registry.use(DATABASE,
-                Maps.of("url", "sqlite://backup.db"), Maps.of());
+        Fiber fiber3 = root.registry.use(DATABASE, Maps.of("url", "sqlite://backup.db"));
         root.scheduler.awaitIdle();
         step(14, "fiber #3 " + fiber3 + "   fiber #2 " + fiber2
                 + "   root.get(\"database\") = " + root.get("database"));

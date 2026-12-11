@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import cordis.agent.Tool;
 import cordis.agent.ToolService;
@@ -11,6 +12,8 @@ import cordis.core.Component;
 import cordis.core.Context;
 import cordis.core.Disposable;
 import cordis.fs.FileSystemService;
+import cordis.util.Maps;
+import cordis.util.Sets;
 
 /**
  * 文件系统工具套装：把 {@link FileSystemService} 能力适配成 6 个
@@ -19,11 +22,11 @@ import cordis.fs.FileSystemService;
  *
  * <p>为什么不逐个注册（像 demo 里的 ToolComponent）：这六个工具是一个整体
  * ——「模型看得到的工作区视图」，拆开注册只会让装配代码重复六遍。
- * 组件名 {@code agent.fs}；依赖声明（inject）由调用方在 use 时给出：
+ * 组件名 {@code agent.fs}；依赖（{@code filesystem} + {@code agent.tools}）
+ * 声明在本组件的 {@link #inject()} 里：
  *
  * <pre>
- *   root.registry.use(FileSystemTools.INSTANCE,
- *           Maps.of(), Maps.of("filesystem", true, "agent.tools", true))
+ *   root.registry.use(FileSystemTools.INSTANCE, Maps.of())
  * </pre>
  *
  * <p>依赖方向：本包 → {@code cordis.fs}（能力）+ {@code cordis.agent}
@@ -43,16 +46,23 @@ public final class FileSystemTools implements Component {
     }
 
     @Override
+    public Set<String> inject() {
+        return Sets.of("filesystem", "agent.tools");
+    }
+
+    @Override
     public Disposable apply(Context ctx, Map<String, Object> config) {
         FileSystemService fs = ctx.get("filesystem");
         if (fs == null) {
-            throw new IllegalStateException("agent.fs tools loaded but filesystem service"
-                    + " is not visible; declare inject {\"filesystem\": true} when use()ing it");
+            throw new IllegalStateException("agent.fs tools loaded but \"filesystem\" is not"
+                    + " visible (declared by FileSystemTools.inject()): load FileSystemPlugin"
+                    + " in this branch");
         }
         ToolService tools = ctx.get("agent.tools");
         if (tools == null) {
-            throw new IllegalStateException("agent.fs tools loaded but agent.tools is not"
-                    + " visible; declare inject {\"agent.tools\": true} when use()ing it");
+            throw new IllegalStateException("agent.fs tools loaded but \"agent.tools\" is not"
+                    + " visible (declared by FileSystemTools.inject()): load AgentPlugin"
+                    + " in this branch");
         }
         List<Disposable> registrations = new ArrayList<>();
         for (Tool tool : Arrays.asList(

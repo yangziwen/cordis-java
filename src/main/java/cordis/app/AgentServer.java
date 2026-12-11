@@ -270,17 +270,16 @@ public final class AgentServer implements AutoCloseable {
             llm = ownsLlm ? createLlm(config) : config.llm();
 
             fibers.add(ctx.registry.use(FileSystemPlugin.INSTANCE,
-                    Maps.of("root", root.toString(), "approval", approval()),
-                    null).await().join());
+                    Maps.of("root", root.toString(), "approval", approval()))
+                    .await().join());
             fibers.add(ctx.registry.use(SkillPlugin.INSTANCE,
-                    Maps.of("root", skillsDir.toString()), null).await().join());
+                    Maps.of("root", skillsDir.toString())).await().join());
             // 记忆落地：SQLite 文件在 <root>/memory.db，重启后同一 session
             // id 的历史可恢复（会话识别靠客户端传的 session 字符串）
             fibers.add(ctx.registry.use(SqlitePlugin.INSTANCE,
-                    Maps.of("url", "jdbc:sqlite:" + root.resolve("memory.db")), null)
+                    Maps.of("url", "jdbc:sqlite:" + root.resolve("memory.db")))
                     .await().join());
-            fibers.add(ctx.registry.use(MemoryPlugin.INSTANCE,
-                    Maps.of(), Maps.of("sqlite", true)).await().join());
+            fibers.add(ctx.registry.use(MemoryPlugin.INSTANCE, Maps.of()).await().join());
             final SystemProvider system = () -> {
                 SkillService current = ctx.get("skills");
                 String section = current == null ? "" : current.systemSection();
@@ -291,16 +290,15 @@ public final class AgentServer implements AutoCloseable {
             // 「什么算一个能跑的 agent」这条知识收在 kit 里，宿主不再逐根装配
             fibers.add(ctx.registry.use(AgentKitPlugin.INSTANCE,
                     Maps.of("llm", llm, "maxSteps", config.maxSteps(), "system", system,
-                            "statsEnabled", config.debug()),
-                    Maps.of("filesystem", true, "skills", true, "memory", true))
+                            "statsEnabled", config.debug()))
                     .await().join());
             // http 能力：policy 为空时 kit 自己空转——模型看不到出网工具，
             // 也省掉两个 function 定义在 system 里的预算
             fibers.add(ctx.registry.use(HttpKitPlugin.INSTANCE,
                     Maps.of("policy", config.httpAccess(),
                             "timeoutMs", config.httpTimeoutMs(),
-                            "maxResponseBytes", config.httpMaxResponseBytes()),
-                    Maps.of("agent.tools", true)).await().join());
+                            "maxResponseBytes", config.httpMaxResponseBytes()))
+                    .await().join());
             // 浏览器要真的渲染任意站点、执行页面脚本，所以同样只在显式开关下装；
             // 导航闸门与 http 工具共用 --allow-host，一套白名单管两种出网方式
             if (config.browser()) {
@@ -309,13 +307,11 @@ public final class AgentServer implements AutoCloseable {
                         "screenshotDir", root.resolve("screenshots").toString(),
                         "headless", config.browserHeadless(),
                         "channel", config.browserChannel(),
-                        "timeoutMs", config.browserTimeoutMs()), null).await().join());
-                fibers.add(ctx.registry.use(BrowserTools.INSTANCE, Maps.of(),
-                        Maps.of("browser", true, "agent.tools", true)).await().join());
+                        "timeoutMs", config.browserTimeoutMs())).await().join());
+                fibers.add(ctx.registry.use(BrowserTools.INSTANCE, Maps.of()).await().join());
             }
             for (Tool tool : config.tools()) {
-                fibers.add(ctx.registry.use(new ToolComponent(tool), Maps.of(),
-                        Maps.of("agent.tools", true)).await().join());
+                fibers.add(ctx.registry.use(new ToolComponent(tool), Maps.of()).await().join());
             }
 
             http = HttpServer.create(new InetSocketAddress(config.host(), config.port()), 0);

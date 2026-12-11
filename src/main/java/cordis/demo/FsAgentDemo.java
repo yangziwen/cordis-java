@@ -88,8 +88,7 @@ public final class FsAgentDemo {
                     Maps.of("root", root.toString(),
                             "maxReadBytes", 2048,
                             "maxWriteBytes", 2048,
-                            "approval", (cordis.fs.ApprovalGate) request -> true),
-                    null).await().join();
+                            "approval", (cordis.fs.ApprovalGate) request -> true)).await().join();
             try {
                 FileSystemService fs = ctx.get("filesystem");
 
@@ -157,8 +156,7 @@ public final class FsAgentDemo {
                                         + new File(request.path).getName() + "， "
                                         + request.bytes + " bytes， 预览: " + request.preview);
                                 return !request.path.contains("forbidden");
-                            }),
-                    null).await().join();
+                            })).await().join();
             try {
                 FileSystemService fs = ctx.get("filesystem");
 
@@ -207,13 +205,11 @@ public final class FsAgentDemo {
                                         + new File(request.path).getName() + "， 预览: "
                                         + request.preview);
                                 return true;
-                            }),
-                    null).await().join());
+                            })).await().join());
             fibers.add(ctx.registry.use(AgentPlugin.INSTANCE,
-                    Maps.of("llm", llm, "maxSteps", 6, "system", SYSTEM_PROMPT),
-                    null).await().join());
+                    Maps.of("llm", llm, "maxSteps", 6, "system", SYSTEM_PROMPT)).await().join());
             fibers.add(ctx.registry.use(FileSystemTools.INSTANCE,
-                    Maps.of(), Maps.of("filesystem", true, "agent.tools", true))
+                    Maps.of())
                     .await().join());
 
             AgentService agent = ctx.get("agent");

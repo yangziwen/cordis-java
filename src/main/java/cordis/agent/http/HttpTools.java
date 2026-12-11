@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import cordis.agent.Tool;
@@ -13,6 +14,8 @@ import cordis.core.Context;
 import cordis.core.Disposable;
 import cordis.http.HttpAccessPolicy;
 import cordis.http.HttpService;
+import cordis.util.Maps;
+import cordis.util.Sets;
 import okhttp3.OkHttpClient;
 
 /**
@@ -22,11 +25,12 @@ import okhttp3.OkHttpClient;
  * <p>与 {@code agent.fs} / {@code agent.skill} 对称：能力在
  * {@code cordis.http}（平级能力包），协议适配在 {@code cordis.agent.http}。
  *
+ * <p>依赖（{@code http} + {@code agent.tools}）声明在本组件的 {@link #inject()}
+ * 里，只需给出配置：
+ *
  * <pre>
- *   root.registry.use(HttpPlugin.INSTANCE, Maps.of(), null);
  *   root.registry.use(HttpTools.INSTANCE,
- *           Maps.of("policy", HttpAccessPolicy.hosts("api.example.com")),
- *           Maps.of("http", true, "agent.tools", true));
+ *           Maps.of("policy", HttpAccessPolicy.hosts("api.example.com")))
  * </pre>
  *
  * <h3>配置项</h3>
@@ -57,16 +61,23 @@ public final class HttpTools implements Component {
     }
 
     @Override
+    public Set<String> inject() {
+        return Sets.of("http", "agent.tools");
+    }
+
+    @Override
     public Disposable apply(Context ctx, Map<String, Object> config) {
         HttpService http = ctx.get("http");
         if (http == null) {
-            throw new IllegalStateException("agent.http tools loaded but http service"
-                    + " is not visible; declare inject {\"http\": true} when use()ing it");
+            throw new IllegalStateException("agent.http tools loaded but \"http\" is not"
+                    + " visible (declared by HttpTools.inject()): load HttpPlugin in this"
+                    + " branch");
         }
         ToolService tools = ctx.get("agent.tools");
         if (tools == null) {
-            throw new IllegalStateException("agent.http tools loaded but agent.tools is not"
-                    + " visible; declare inject {\"agent.tools\": true} when use()ing it");
+            throw new IllegalStateException("agent.http tools loaded but \"agent.tools\" is"
+                    + " not visible (declared by HttpTools.inject()): load AgentPlugin in"
+                    + " this branch");
         }
         HttpAccessPolicy policy = config.get("policy") instanceof HttpAccessPolicy
                 ? (HttpAccessPolicy) config.get("policy") : HttpAccessPolicy.denyAll();

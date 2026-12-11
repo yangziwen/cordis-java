@@ -73,19 +73,43 @@ stateDiagram-v2
 它维护三样东西：
 
 1. **状态**——上面这张图；
-2. **依赖清单 `inject`**——"我要用到哪些服务"；
+2. **依赖清单**——"我要用到哪些服务"，由组件自己用 `inject()` 声明；
 3. **effect 列表**——"我运行期注册过哪些资源"。
 
 ### 依赖驱动：装配顺序不再重要
 
 ```java
-root.registry.use(FileSystemTools.INSTANCE, Maps.of(),
-        Maps.of("filesystem", true, "agent.tools", true));
+public final class FileSystemTools implements Component {
+
+    @Override
+    public Set<String> inject() {                 // 依赖声明在组件上
+        return Sets.of("filesystem", "agent.tools");
+    }
+
+    @Override
+    public Disposable apply(Context ctx, Map<String, Object> config) {
+        FileSystemService fs = ctx.get("filesystem");   // 一定拿得到
+        ...
+    }
+}
+
+// 装配处只剩"装哪一个、给什么配置"
+root.registry.use(FileSystemTools.INSTANCE, Maps.of());
 ```
 
-第三个参数是 `inject`。它的语义是：`filesystem` 和 `agent.tools` 两个服务都可见时，才调用 `apply`。否则 fiber 停在 `PENDING`，什么都不做。
+`inject()` 的语义是：`filesystem` 和 `agent.tools` 两个服务都可见时，才调用 `apply`。否则 fiber 停在 `PENDING`，什么都不做。
 
-于是装配代码可以写成任何顺序。你在 `apply` 里 `ctx.get("filesystem")` 时，可以放心地不判空——因为 `inject` 已经保证提供者处于 `ACTIVE`。
+声明放在组件里而不是装配处，有两个直接后果。**一是漏不掉**：装配点没有"要不要声明依赖"这个输入，所以不存在忘记；`ToolComponent` 的十个实例共用一条 `agent.tools` 声明，也只需写一次。**二是顺序无关照样成立**：`inject` 仍然是 fiber 的运行时判据，只是来源从调用方换成了定义方。于是装配代码可以写成任何顺序，而你在 `apply` 里 `ctx.get("filesystem")` 时依然可以放心地不判空。
+
+lambda 组件没有地方挂 `inject()`（lambda 体只实现 `apply`），需要依赖时用 `Component.requires(...)` 把声明和实现包成一个组件：
+
+```java
+static final Component REPO = Component.requires(
+        Component.named("repo", (ctx, config) -> {
+            System.out.println("[repo] " + ctx.get("database"));
+            return null;
+        }), "database");
+```
 
 这条规则的反面同样成立：**依赖消失，fiber 自动卸载**。把 sqlite 插件 dispose 掉，memory 会先卸载，依赖 memory 的会话服务再卸载，级联下去。[LifecycleDemo](https://github.com/yangziwen/cordis-java/blob/main/src/main/java/cordis/demo/LifecycleDemo.java) 演示的就是这个：拆掉数据库，服务器插件自动下线；重新装上，它又自动回来。
 
@@ -140,7 +164,7 @@ flowchart LR
 | 5 | `refresh()` 发现 `inject` 为空，直接 `reload()`：状态转 `LOADING`，随即执行 `apply` |
 | 6 | `apply` 里 `new DatabaseService(ctx, …)`，构造器调用 `ctx.provide("database", s)`：写 store、记进 `provisions`，并给根上下文登记默认 isolate 标签 |
 | 7 | 提供者此刻还不是 `ACTIVE`，`provide` 的广播推迟一拍（`executeLater`）；转 `ACTIVE` 后才对每个 provision 调 `onServiceChanged`。`Context.get` 也只认 `ACTIVE` 的提供者 |
-| 8 | `use(SERVER, {database})`：档案、fiber、effect 全部就位，但 `inject` 判否，fiber 停在 `PENDING`——装配顺序因此无所谓 |
+| 8 | `use(SERVER)`：依赖 `database` 由 SERVER 自己声明（`Component.requires`），档案、fiber、effect 全部就位，但依赖判否，fiber 停在 `PENDING`——装配顺序因此无所谓 |
 | 9 | 依赖就绪的判定就是 `ctx.get(name) != null`：标签沿父链解析命中、提供者 `ACTIVE`、`applicable` 放行，三条同时成立才 `reload` |
 | 10 | `apply` 返回后 fiber #2 转 `ACTIVE`，`apply` 里用 `ctx.on` 注册的监听器记进本 fiber 的 `disposables`，两根 fiber 此时都处于 `ACTIVE` |
 | 11 | `dbFiber.dispose()` 投递到主循环 → `markDisposed` → `unload`：先逆序跑完 effect，再 `releaseProvisions` 撤销服务 |
@@ -156,11 +180,12 @@ Registry 只做一件事：把一个组件在某个上下文上 `use()` 一次�
 
 ```java
 Fiber fiber = root.registry.use(MyPlugin.INSTANCE,
-        Maps.of("root", "/ws"),          // config
-        Maps.of("filesystem", true));    // inject
+        Maps.of("root", "/ws"));         // 只给 config
 fiber.await().join();                    // 等这次挂载结算
 fiber.dispose();                         // 下线，effect 逆序回收
 ```
+
+组件自己的依赖在 `MyPlugin.inject()` 里声明，`use()` 不接受这个参数：**依赖只有一个来源**，装配处不可能漏写，也不可能和组件声明的对不上。
 
 `use()` 是**可以立即返回**的：fiber 创建只动自己的新上下文，不碰共享表；档案登记和挂载被投递到主循环。所以你拿到的是一个 `PENDING` 状态的 fiber，用 `await()` 等它结算。
 
@@ -189,8 +214,12 @@ fiber.dispose();                         // 下线，effect 逆序回收
 public final class ToolComponent implements Component {
     private final Tool tool;
 
+    public Set<String> inject() {
+        return Sets.of("agent.tools");          // 依赖声明在定义处
+    }
+
     public Disposable apply(Context ctx, Map<String, Object> config) {
-        ToolService tools = ctx.get("agent.tools");   // inject 已保证可用
+        ToolService tools = ctx.get("agent.tools");    // inject 已保证可用
         return tools.add(tool);                        // 返回 Disposable 由 fiber 持有
     }
 }
@@ -211,7 +240,7 @@ public final class ToolService extends Service {
 ## 2.7 代价
 
 - **比 `new` 难读**。要理解一段代码，得同时理解它的 `inject`、它的 fiber 状态、它注册了什么。规模小的时候这套东西是纯负担。
-- **错误被推迟**。`get` 返回 null 而不是抛错，意味着问题可能在一个完全不相干的地方才暴露。缓解手段是 `inject` + `assertInMainLoop` 这类 fail-fast 断言。
+- **错误被推迟**。`get` 返回 null 而不是抛错，意味着问题可能在一个完全不相干的地方才暴露。缓解手段是 `inject()` 声明依赖 + `assertInMainLoop` 这类 fail-fast 断言。
 - **调试需要看线程名**。fiber 状态机只在 `cordis-main-loop` 上迁移，查看线程名是排查问题的第一步。
 
 如果只是写一个一次性脚本，这些全都不值。但如果你的 agent 要跑几个月、要热更新工具、要支持多个租户，那它们会在第二个星期就开始回本。

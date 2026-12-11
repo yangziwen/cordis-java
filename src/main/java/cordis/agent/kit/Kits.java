@@ -56,7 +56,7 @@ final class Kits {
         }
         if (!stuck.isEmpty()) {
             throw new IllegalStateException(kit + " 未能装齐: " + stuck
-                    + "——多半是宿主少装了能力插件，或 use(...) 时漏了 inject 声明");
+                    + "——多半是宿主少装了能力插件（子 fiber 的依赖由各自 inject() 声明）");
         }
         // 子 fiber 的整条生命周期已注册为本 kit fiber 的 effect：卸载时级联失效，
         // 这里不需要再持有一份清理句柄

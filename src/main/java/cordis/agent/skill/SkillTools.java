@@ -1,6 +1,7 @@
 package cordis.agent.skill;
 
 import java.util.Map;
+import java.util.Set;
 
 import cordis.agent.Tool;
 import cordis.agent.ToolService;
@@ -8,15 +9,16 @@ import cordis.core.Component;
 import cordis.core.Context;
 import cordis.core.Disposable;
 import cordis.skill.SkillService;
+import cordis.util.Maps;
+import cordis.util.Sets;
 
 /**
  * 技能工具套装：把 {@link SkillService} 适配成 {@code use_skill} 工具挂进
- * {@code agent.tools}。组件名 {@code agent.skills}；依赖（inject）由调用方
- * 在 use 时声明：
+ * {@code agent.tools}。组件名 {@code agent.skills}；依赖（{@code skills} +
+ * {@code agent.tools}）声明在本组件的 {@link #inject()} 里：
  *
  * <pre>
- *   root.registry.use(SkillTools.INSTANCE,
- *           Maps.of(), Maps.of("skills", true, "agent.tools", true))
+ *   root.registry.use(SkillTools.INSTANCE, Maps.of())
  * </pre>
  *
  * <p>与 {@code FileSystemTools}（agent.fs → fs + agent）结构完全对称：
@@ -41,16 +43,23 @@ public final class SkillTools implements Component {
     }
 
     @Override
+    public Set<String> inject() {
+        return Sets.of("skills", "agent.tools");
+    }
+
+    @Override
     public Disposable apply(Context ctx, Map<String, Object> config) {
         SkillService skills = ctx.get("skills");
         if (skills == null) {
-            throw new IllegalStateException("agent.skills tools loaded but skills service is"
-                    + " not visible; declare inject {\"skills\": true} when use()ing it");
+            throw new IllegalStateException("agent.skills tools loaded but \"skills\" is not"
+                    + " visible (declared by SkillTools.inject()): load SkillPlugin in this"
+                    + " branch");
         }
         ToolService tools = ctx.get("agent.tools");
         if (tools == null) {
-            throw new IllegalStateException("agent.skills tools loaded but agent.tools is not"
-                    + " visible; declare inject {\"agent.tools\": true} when use()ing it");
+            throw new IllegalStateException("agent.skills tools loaded but \"agent.tools\" is"
+                    + " not visible (declared by SkillTools.inject()): load AgentPlugin in"
+                    + " this branch");
         }
         Disposable registration = tools.add(new UseSkillTool(skills));
         // 卸载 = use_skill 从注册表摘掉；SkillService 本身随 skills fiber 卸载

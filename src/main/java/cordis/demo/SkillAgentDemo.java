@@ -119,8 +119,7 @@ public final class SkillAgentDemo {
                     Maps.of("root", skillsDir.toString(),
                             "maxLoadBytes", 1024,
                             "maxDescriptionChars", 30,
-                            "createRoot", true),
-                    null).await().join();
+                            "createRoot", true)).await().join();
             try {
                 final SkillService skills = ctx.get("skills");
 
@@ -208,9 +207,9 @@ public final class SkillAgentDemo {
             Path skillsDir = root.resolve("skills");
             seedSkills(skillsDir);
             fibers.add(ctx.registry.use(FileSystemPlugin.INSTANCE,
-                    Maps.of("root", root.toString()), null).await().join());
+                    Maps.of("root", root.toString())).await().join());
             Fiber skillsFiber = ctx.registry.use(SkillPlugin.INSTANCE,
-                    Maps.of("root", skillsDir.toString()), null).await().join();
+                    Maps.of("root", skillsDir.toString())).await().join();
             fibers.add(skillsFiber);
             // system 每轮从 ctx 重新解析 skills：provider 捕获的是上下文而不是服务实例，
             // 所以 skills 重装（新实例）之后下一轮就能看到新清单
@@ -220,13 +219,12 @@ public final class SkillAgentDemo {
                 return section.isEmpty() ? BASE_SYSTEM : BASE_SYSTEM + "\n\n" + section;
             };
             fibers.add(ctx.registry.use(AgentPlugin.INSTANCE,
-                    Maps.of("llm", llm, "maxSteps", 5, "system", system),
-                    null).await().join());
+                    Maps.of("llm", llm, "maxSteps", 5, "system", system)).await().join());
             fibers.add(ctx.registry.use(FileSystemTools.INSTANCE,
-                    Maps.of(), Maps.of("filesystem", true, "agent.tools", true))
+                    Maps.of())
                     .await().join());
             fibers.add(ctx.registry.use(SkillTools.INSTANCE,
-                    Maps.of(), Maps.of("skills", true, "agent.tools", true))
+                    Maps.of())
                     .await().join());
 
             AgentService agent = ctx.get("agent");
@@ -317,23 +315,21 @@ public final class SkillAgentDemo {
                             .getBytes(StandardCharsets.UTF_8));
             fibers.add(ctx.registry.use(FileSystemPlugin.INSTANCE,
                     Maps.of("root", root.toString(),
-                            "approval", (cordis.fs.ApprovalGate) request -> true),
-                    null).await().join());
+                            "approval", (cordis.fs.ApprovalGate) request -> true)).await().join());
             fibers.add(ctx.registry.use(SkillPlugin.INSTANCE,
-                    Maps.of("root", skillsDir.toString()), null).await().join());
+                    Maps.of("root", skillsDir.toString())).await().join());
             SystemProvider system = () -> {
                 SkillService current = ctx.get("skills");
                 String section = current == null ? "" : current.systemSection();
                 return section.isEmpty() ? BASE_SYSTEM : BASE_SYSTEM + "\n\n" + section;
             };
             fibers.add(ctx.registry.use(AgentPlugin.INSTANCE,
-                    Maps.of("llm", llm, "maxSteps", 6, "system", system),
-                    null).await().join());
+                    Maps.of("llm", llm, "maxSteps", 6, "system", system)).await().join());
             fibers.add(ctx.registry.use(FileSystemTools.INSTANCE,
-                    Maps.of(), Maps.of("filesystem", true, "agent.tools", true))
+                    Maps.of())
                     .await().join());
             fibers.add(ctx.registry.use(SkillTools.INSTANCE,
-                    Maps.of(), Maps.of("skills", true, "agent.tools", true))
+                    Maps.of())
                     .await().join());
 
             AgentService agent = ctx.get("agent");

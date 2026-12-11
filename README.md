@@ -36,7 +36,7 @@
 
 | 能力 | 实现要点 |
 |---|---|
-| 依赖注入 / 插件生命周期 | `Component` → `Fiber`（6 态状态机）→ `Registry`；依赖用 `inject` 声明，服务出现/消失自动挂载/卸载 |
+| 依赖注入 / 插件生命周期 | `Component` → `Fiber`（6 态状态机）→ `Registry`；依赖由组件 `inject()` 声明，服务出现/消失自动挂载/卸载 |
 | 异步调度 | 单线程主循环 + 扩展阻塞池（对应 JS 主线程 + libuv 线程池）；框架内部状态无锁 |
 | 一等 Promise | 状态迁移与回调全在主循环，`fulfill/reject` 允许任意线程；`Deferred` 分离生产/消费 |
 | 事件系统 | `emit / serial / bail / waterfall / parallel` 五种派发；监听器返回 Promise 自动进入异步链路；随 fiber 自动解绑 |
@@ -195,7 +195,7 @@ stateDiagram-v2
   FAILED --> DISPOSED
 ```
 
-- **依赖驱动**：`use(component, config, inject)` 中声明的服务全部就绪后才进入 `apply`；任一服务消失则回到 `PENDING`。装配顺序无关。
+- **依赖驱动**：组件 `inject()` 声明的服务全部就绪后才进入 `apply`；任一服务消失则回到 `PENDING`。装配顺序无关，且依赖声明只有组件一处。
 - **effect**：插件运行期注册的一切资源（事件监听、服务注册、工具注册、连接）均挂在 fiber 上，卸载时**逆序**执行清理。`ctx.on(...)`、`tools.add(...)` 均返回 `Disposable`，由 fiber 持有。
 - **异步初始化**：插件可实现 `applyAsync` 返回 `Promise<Disposable>`，期间 fiber 停留在 `LOADING`，主循环不被阻塞。`SqlitePlugin` / `FileSystemPlugin` / `SkillPlugin` / `MemoryPlugin` 均采用此模式。
 
@@ -268,7 +268,7 @@ public class MyPlugin implements Component {
 ### SQLite：两段式异步初始化范例
 
 ```java
-root.registry.use(SqlitePlugin.INSTANCE, Maps.of("url", "jdbc:sqlite:/tmp/app.db"), null);
+root.registry.use(SqlitePlugin.INSTANCE, Maps.of("url", "jdbc:sqlite:/tmp/app.db"));
 SqliteService db = root.get("sqlite");
 
 db.execute("INSERT INTO t(a) VALUES(?)", 42);       // 阻塞方法，须在 worker 上调用
@@ -428,17 +428,13 @@ SSE 的 `delta.tool_calls` 分片先经 `ToolCallAggregator` 归并为完整 `To
 装配模式统一：
 
 ```java
-root.registry.use(FileSystemTools.INSTANCE, Maps.of(),
-        Maps.of("filesystem", true, "agent.tools", true));
-root.registry.use(HttpTools.INSTANCE, Maps.of("policy", policy),
-        Maps.of("http", true, "agent.tools", true));
-root.registry.use(BrowserTools.INSTANCE, Maps.of(),
-        Maps.of("browser", true, "agent.tools", true));
-root.registry.use(SkillTools.INSTANCE, Maps.of(),
-        Maps.of("skills", true, "agent.tools", true));
+root.registry.use(FileSystemTools.INSTANCE, Maps.of());
+root.registry.use(HttpTools.INSTANCE, Maps.of("policy", policy));
+root.registry.use(BrowserTools.INSTANCE, Maps.of());
+root.registry.use(SkillTools.INSTANCE, Maps.of());
 ```
 
-`inject` 决定两点：依赖未就绪时 fiber 停留在 `PENDING`；`apply` 中 `ctx.get(...)` 必然可用（提供者已处于 ACTIVE）。缺失任一项都会抛出可定位的错误，而非 NPE。
+依赖（`filesystem` / `http` / `browser` / `skills` 加 `agent.tools`）全部由各自的 `inject()` 声明。`inject()` 决定两点：依赖未就绪时 fiber 停留在 `PENDING`；`apply` 中 `ctx.get(...)` 必然可用（提供者已处于 ACTIVE）。声明在组件上意味着装配处漏写不了，`ToolComponent` 的多个实例也只写一次。
 
 ---
 
@@ -620,16 +616,16 @@ SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（
 Context root = Context.root();   // 内置 Scheduler：cordis-main-loop + cordis-worker
 
 // 能力：SQLite + 文件系统（写操作默认拒绝，须显式提供 ApprovalGate）
-root.registry.use(SqlitePlugin.INSTANCE, Maps.of("url", "jdbc:sqlite::memory:"), null);
+root.registry.use(SqlitePlugin.INSTANCE, Maps.of("url", "jdbc:sqlite::memory:"));
 root.registry.use(FileSystemPlugin.INSTANCE, Maps.of(
         "root", "/tmp/agent-ws",
-        "approval", (ApprovalGate) request -> true), null);   // 生产环境应替换为真实审批实现
+        "approval", (ApprovalGate) request -> true));         // 生产环境应替换为真实审批实现
 
 // agent：需要一个 LlmClient 实现
 root.registry.use(AgentPlugin.INSTANCE, Maps.of(
         "llm", new OpenAiLlmClient(...),
         "maxSteps", 32,
-        "system", "你是一个谨慎的助手"), null);
+        "system", "你是一个谨慎的助手"));
 
 // 工具：每个工具对应一个 fiber，dispose 即下线
 root.registry.use(FileSystemTools.INSTANCE, Maps.of(),

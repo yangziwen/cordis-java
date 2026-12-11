@@ -2,8 +2,10 @@ package cordis.core;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
@@ -51,8 +53,11 @@ public class Fiber {
     /** 插件配置（对应 config） */
     public final Map<String, Object> config;
 
-    /** 声明的依赖：服务名 -> 要求（对应 inject） */
-    public final Map<String, Object> inject;
+    /**
+     * 声明的依赖（服务名集合，取自 {@link Component#inject()}）。
+     * 定义侧的声明，实例化后不再变化，所以可以在构造时快照。
+     */
+    public final Set<String> inject;
 
     /** 当前生命周期状态（主循环写入；orchestration 线程也会读，故 volatile） */
     public volatile FiberState state = FiberState.PENDING;
@@ -94,7 +99,7 @@ public class Fiber {
         this.name = "root";
         this.component = null;
         this.config = Collections.emptyMap();
-        this.inject = Collections.emptyMap();
+        this.inject = Collections.emptySet();
         this.registration = null;
         this.epochActive = true;
         this.state = FiberState.ACTIVE;
@@ -103,17 +108,25 @@ public class Fiber {
     /**
      * 插件 fiber，对应 Fiber 构造函数中 runtime != null 的分支。
      * 构造只做登记，不挂载——挂载由 {@link #register()} 在主循环上执行。
-     * 名字/主体直接取自组件定义，因此可以在任意线程构造（字段均为本实例私有）。
+     * 名字/主体/依赖都直接取自组件定义，因此可以在任意线程构造（字段均为本实例私有）。
      */
     Fiber(Context parent, String name, Component component,
-          Map<String, Object> config, Map<String, Object> inject) {
+          Map<String, Object> config) {
         this.ctx = parent.extend();
         this.parent = parent;
         ctx.setFiber(this);
         this.name = name;
         this.component = component;
         this.config = config;
-        this.inject = inject;
+        this.inject = snapshot(component.inject());
+    }
+
+    /** 依赖清单只读快照：防组件把同一份可变集合交给多根 fiber 后互相干扰 */
+    private static Set<String> snapshot(Set<String> inject) {
+        if (inject == null || inject.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return Collections.unmodifiableSet(new LinkedHashSet<String>(inject));
     }
 
     /** 在主循环上绑定运行时档案（对应 registry._internal 中的登记） */
@@ -258,7 +271,7 @@ public class Fiber {
     }
 
     private boolean dependenciesSatisfied() {
-        for (String name : inject.keySet()) {
+        for (String name : inject) {
             if (ctx.get(name) == null) {
                 return false;
             }

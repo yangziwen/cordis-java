@@ -3,6 +3,7 @@ package cordis.agent.kit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import cordis.agent.AgentPlugin;
 import cordis.agent.SessionPlugin;
@@ -14,6 +15,7 @@ import cordis.core.Disposable;
 import cordis.core.Fiber;
 import cordis.core.Promise;
 import cordis.util.Maps;
+import cordis.util.Sets;
 
 /**
  * 智能体核心套装：一次性装齐「agent + 会话层 + 文件工具 + 技能工具」。
@@ -23,8 +25,8 @@ import cordis.util.Maps;
  *
  * <pre>
  *   root.registry.use(AgentKitPlugin.INSTANCE,
- *           Maps.of("llm", llm, "maxSteps", 32, "system", system, "statsEnabled", true),
- *           Maps.of("filesystem", true, "skills", true, "memory", true)).await().join();
+ *           Maps.of("llm", llm, "maxSteps", 32, "system", system, "statsEnabled", true))
+ *           .await().join();
  * </pre>
  *
  * <h3>为什么这东西值得存在</h3>
@@ -37,14 +39,15 @@ import cordis.util.Maps;
  * <h3>配置项</h3>
  *
  * <p>原样转交 {@link AgentPlugin}：{@code llm}（必填）、{@code maxSteps}、
- * {@code system}、{@code statsEnabled}。另外三项由宿主在 use 时用 inject 声明：
- * {@code filesystem} / {@code skills} / {@code memory}——能力插件（
- * {@code FileSystemPlugin} / {@code SkillPlugin} / {@code MemoryPlugin}）仍由宿主
+ * {@code system}、{@code statsEnabled}。它自己的依赖（{@code filesystem} /
+ * {@code skills} / {@code memory}）声明在 {@link #inject()} 里；能力插件
+ * （{@code FileSystemPlugin} / {@code SkillPlugin} / {@code MemoryPlugin}）仍由宿主
  * 自己装，因为它们各自带宿主策略（根目录、审批闸门、库路径）。
  *
  * <p>只想要其中一部分能力时，别用套装，直接 use 对应的单个插件——套装不提供
- * "关掉其中一个"的开关：inject 是 use 时声明的静态契约，能条件开关的装配应该
- * 拆成两个插件，而不是一个插件内部的分支。
+ * "关掉其中一个"的开关：依赖是组件定义上的静态契约，能条件开关的装配应该
+ * 拆成两个插件，而不是一个插件内部的分支（参见 {@code HttpKitPlugin}
+ * 把开关收在 config 里的做法）。
  */
 public final class AgentKitPlugin implements Component {
 
@@ -56,6 +59,15 @@ public final class AgentKitPlugin implements Component {
     @Override
     public String getName() {
         return "agent.kit";
+    }
+
+    /**
+     * 套装自身的依赖：四个子 fiber 各自服务的外部能力。子 fiber 的依赖由
+     * 各自声明，这里只包住"主机必须先提供什么"。
+     */
+    @Override
+    public Set<String> inject() {
+        return Sets.of("filesystem", "skills", "memory");
     }
 
     /**
@@ -71,14 +83,12 @@ public final class AgentKitPlugin implements Component {
     @Override
     public Promise<Disposable> applyAsync(Context ctx, Map<String, Object> config) {
         List<Fiber> children = new ArrayList<Fiber>();
-        // 顺序即依赖顺序的书写顺序；真正的等待由 Kits 逐个 await 完成
-        children.add(ctx.registry.use(ctx, AgentPlugin.INSTANCE, config, null));
-        children.add(ctx.registry.use(ctx, SessionPlugin.INSTANCE, Maps.of(),
-                Maps.of("agent", true, "memory", true)));
-        children.add(ctx.registry.use(ctx, FileSystemTools.INSTANCE, Maps.of(),
-                Maps.of("filesystem", true, "agent.tools", true)));
-        children.add(ctx.registry.use(ctx, SkillTools.INSTANCE, Maps.of(),
-                Maps.of("skills", true, "agent.tools", true)));
+        // 顺序即依赖顺序的书写顺序；真正的等待由 Kits 逐个 await 完成。
+        // 依赖全部声明在各组件自己的 inject() 里，装配处只传配置。
+        children.add(ctx.registry.use(ctx, AgentPlugin.INSTANCE, config));
+        children.add(ctx.registry.use(ctx, SessionPlugin.INSTANCE, Maps.of()));
+        children.add(ctx.registry.use(ctx, FileSystemTools.INSTANCE, Maps.of()));
+        children.add(ctx.registry.use(ctx, SkillTools.INSTANCE, Maps.of()));
         return Kits.ready(ctx, getName(), children);
     }
 

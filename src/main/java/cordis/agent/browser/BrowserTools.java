@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import cordis.agent.Tool;
 import cordis.agent.ToolService;
@@ -11,18 +12,19 @@ import cordis.browser.BrowserService;
 import cordis.core.Component;
 import cordis.core.Context;
 import cordis.core.Disposable;
+import cordis.util.Maps;
+import cordis.util.Sets;
 
 /**
  * 浏览器工具套装：把 {@link BrowserService} 适配成 8 个 {@link Tool}
  * （open / snapshot / click / type / press / wait / screenshot / close），
  * 一次性挂进 {@code agent.tools}。组件名 {@code agent.browser}。
  *
- * <p>装配（能力层 {@code browser} 与本层依赖都要声明）：
+ * <p>依赖（{@code browser} + {@code agent.tools}）声明在本组件的 {@link #inject()}
+ * 里：
  *
  * <pre>
- *   root.registry.use(BrowserPlugin.INSTANCE, Maps.of("policy", policy), null);
- *   root.registry.use(BrowserTools.INSTANCE,
- *           Maps.of(), Maps.of("browser", true, "agent.tools", true));
+ *   root.registry.use(BrowserTools.INSTANCE, Maps.of())
  * </pre>
  *
  * <p>工作方式：{@code browser_open} 返回带 {@code [ref=e12]} 的无障碍树，模型后续
@@ -43,16 +45,23 @@ public final class BrowserTools implements Component {
     }
 
     @Override
+    public Set<String> inject() {
+        return Sets.of("browser", "agent.tools");
+    }
+
+    @Override
     public Disposable apply(Context ctx, Map<String, Object> config) {
         BrowserService browser = ctx.get("browser");
         if (browser == null) {
-            throw new IllegalStateException("agent.browser tools loaded but browser service"
-                    + " is not visible; declare inject {\"browser\": true} when use()ing it");
+            throw new IllegalStateException("agent.browser tools loaded but \"browser\" is not"
+                    + " visible (declared by BrowserTools.inject()): load BrowserPlugin in"
+                    + " this branch");
         }
         ToolService tools = ctx.get("agent.tools");
         if (tools == null) {
-            throw new IllegalStateException("agent.browser tools loaded but agent.tools is not"
-                    + " visible; declare inject {\"agent.tools\": true} when use()ing it");
+            throw new IllegalStateException("agent.browser tools loaded but \"agent.tools\" is"
+                    + " not visible (declared by BrowserTools.inject()): load AgentPlugin in"
+                    + " this branch");
         }
         List<Disposable> registrations = new ArrayList<>();
         for (Tool tool : Arrays.asList(

@@ -105,14 +105,14 @@ public final class OpenAiAgentDemo {
         });
 
         Fiber agentFiber = root.registry.use(AgentPlugin.INSTANCE,
-                Maps.of("llm", streaming, "maxSteps", 6, "system", SYSTEM_PROMPT),
-                null).await().join();
+                Maps.of("llm", streaming, "maxSteps", 6, "system", SYSTEM_PROMPT))
+                .await().join();
         Fiber listFiber = root.registry.use(new ToolComponent(new ListDirTool()),
-                Maps.of(), Maps.of("agent.tools", true)).await().join();
+                Maps.of()).await().join();
         Fiber readFiber = root.registry.use(new ToolComponent(new ReadFileTool()),
-                Maps.of(), Maps.of("agent.tools", true)).await().join();
+                Maps.of()).await().join();
         Fiber clockFiber = root.registry.use(new ToolComponent(new ClockTool()),
-                Maps.of(), Maps.of("agent.tools", true)).await().join();
+                Maps.of()).await().join();
 
         watchdog(180);
         try {

@@ -50,11 +50,11 @@ public final class AgentDemo {
         });
 
         Fiber agentFiber = root.registry.use(AgentPlugin.INSTANCE,
-                Maps.of("llm", new AdaptiveLlm(), "maxSteps", 6), null).await().join();
+                Maps.of("llm", new AdaptiveLlm(), "maxSteps", 6)).await().join();
         Fiber mathFiber = root.registry.use(new ToolComponent(new MathTool()),
-                Maps.of(), Maps.of("agent.tools", true)).await().join();
+                Maps.of()).await().join();
         Fiber clockFiber = root.registry.use(new ToolComponent(new ClockTool()),
-                Maps.of(), Maps.of("agent.tools", true)).await().join();
+                Maps.of()).await().join();
 
         try {
             AgentService agent = root.get("agent");

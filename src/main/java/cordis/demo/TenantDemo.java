@@ -58,11 +58,15 @@ public class TenantDemo {
         return null;
     });
 
-    /** 数据访问插件：按名字解析本租户分支内的 database 服务 */
-    static final Component REPO = Component.named("repo", (ctx, config) -> {
-        System.out.println("[repo] resolves database -> " + ctx.get("database"));
-        return null;
-    });
+    /**
+     * 数据访问插件：按名字解析本租户分支内的 database 服务。
+     * lambda 挂不上 inject()，依赖用 requires 和实现包在一起。
+     */
+    static final Component REPO = Component.requires(
+            Component.named("repo", (ctx, config) -> {
+                System.out.println("[repo] resolves database -> " + ctx.get("database"));
+                return null;
+            }), "database");
 
     public static void main(String[] argv) {
         Context root = Context.root();
@@ -72,10 +76,10 @@ public class TenantDemo {
         Context tenant2 = root.isolate("database");
 
         // 直接在裸上下文上 use()（显式传 caller）：fiber 的 ctx 是隔离上下文的子节点
-        Fiber db1 = tenant1.registry.use(tenant1, DATABASE, Maps.of("url", "tenant1://ds1"), Maps.of());
-        Fiber repo1 = tenant1.registry.use(tenant1, REPO, Maps.of(), Maps.of("database", null));
-        Fiber db2 = tenant2.registry.use(tenant2, DATABASE, Maps.of("url", "tenant2://ds2"), Maps.of());
-        Fiber repo2 = tenant2.registry.use(tenant2, REPO, Maps.of(), Maps.of("database", null));
+        Fiber db1 = tenant1.registry.use(tenant1, DATABASE, Maps.of("url", "tenant1://ds1"));
+        Fiber repo1 = tenant1.registry.use(tenant1, REPO, Maps.of());
+        Fiber db2 = tenant2.registry.use(tenant2, DATABASE, Maps.of("url", "tenant2://ds2"));
+        Fiber repo2 = tenant2.registry.use(tenant2, REPO, Maps.of());
 
         // 编排层等待两个租户的全部 fiber 就绪（对应 await fiber）
         Promise.all(root.scheduler, Arrays.asList(
@@ -97,7 +101,7 @@ public class TenantDemo {
 
         // 租户1恢复：repo1 自动复活
         System.out.println("\n-- tenant1 重新加载数据库 --");
-        tenant1.registry.use(tenant1, DATABASE, Maps.of("url", "tenant1://ds1-backup"), Maps.of());
+        tenant1.registry.use(tenant1, DATABASE, Maps.of("url", "tenant1://ds1-backup"));
         root.scheduler.awaitIdle();
         System.out.println("repo1 = " + repo1);
 
