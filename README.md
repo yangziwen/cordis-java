@@ -100,13 +100,14 @@ export CORDIS_JAVA_MAX_TOKENS=8192                      # 可选，单次输出�
 启动：
 
 ```bash
-./scripts/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*'
+./scripts/run-agent.sh server --port 8787 --root ~/agent-ws --enable-http --allow-host '*'
 
-# 同时启用无头浏览器：导航闸门复用 --allow-host
+# 只启用无头浏览器：白名单可复用 --allow-host，但不会装配 http 工具
 ./scripts/run-agent.sh server --port 8787 --root ~/agent-ws --allow-host '*' --enable-browser
 ```
 
 - `--allow-host '*'` 放行全部域名，仅建议本地调试；**引号不能省**——不加会被 shell 当通配符展开。只访问固定域名时写成 `--allow-host '*.corp.com'`，可重复指定。
+- `http_get`/`http_post` 由 `--enable-http` 独立开关控制：**不写就不装配**；`--allow-host` 只是 http 与浏览器共用的白名单，单独写它不会把 http 工具装上。只写 `--enable-http` 不给白名单时工具在但全拒（`/health` 的 `httpScope` 为 `deny-all`），再配 `--allow-host` 才放行。
 - 默认**只读**：写与删除全被拒，需要时加 `--allow-write`。
 - `run-agent.sh` 找 jar 的顺序是 `CORDIS_JAR` → 脚本同目录 → 仓库布局的 `../target/cordis-java.jar`，所以 `./scripts/run-agent.sh` 与 `target/run-agent.sh` 在仓库里都能直接用；`JAVA_OPTS` 传 JVM 参数、`CORDIS_VERBOSE=1` 打印最终选中的 node。参数不想每次敲就写进 `cordis.config`，见[应用：AgentServer / AgentCli](#应用agentserver--agentcli)。
 - 没装 Chrome 就加 `--browser-channel ""`，改用 Playwright 自带的 chromium（首次约 300MB 下载）；默认 `channel=chrome` 用系统 Chrome，省掉整套下载。
@@ -522,7 +523,8 @@ export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1
 | `--root` | `./agent-workspace` | 工作区（文件系统沙箱边界） |
 | `--skills` | `<root>/skills` | 技能目录 |
 | `--allow-write` | 关闭 | 未指定时写与删除全部被拒 |
-| `--allow-host <h>` | 无 | HTTP 白名单，可重复指定；`*` 表示全部放行（仅建议本地调试）。未配置时不装配 HTTP 工具 |
+| `--allow-host <h>` | 无 | 主机白名单，可重复指定；`*` 表示全部放行（仅建议本地调试）。http 与浏览器共用，**本身不装配 http 工具** |
+| `--enable-http` | 关闭 | 装配 `http_get`/`http_post`；**不写就不装配**。单独写时策略为 deny-all（工具在但所有请求都被拒，`/health` 的 `httpScope=deny-all`），再配 `--allow-host` 才放行 |
 | `--enable-browser` | 关闭 | 装配 8 个 `browser_*` 工具；导航策略复用 `--allow-host` |
 | `--browser-channel` | `chrome` | 使用系统 Chrome；置空则使用 Playwright 自带二进制 |
 | `--browser-headful` | 无头模式 | 以有界面模式启动，便于观察 |
@@ -547,7 +549,8 @@ bind = 127.0.0.1
 root = ~/agent-ws                # root / skills 会展开开头的 ~
 model = glm-5.3
 base-url = http://127.0.0.1:8900/v1
-allow-host = *.corp.com, api.example.com   # 逗号分隔，也可分多行写
+allow-host = *.corp.com, api.example.com   # 逗号分隔，也可分多行写；http 与浏览器共用的白名单
+enable-http = true               # 装配 http 工具（不写则不装配；单独写=全拒，配 allow-host 才放行）
 enable-browser = true
 browser-channel = chrome
 enable-cdp = true                # 第二套纯 CDP 引擎；与 enable-browser 同开时默认用 browser_*
@@ -591,7 +594,7 @@ debug = false
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 网页控制台（单文件 HTML，与 API 同源；classpath 资源 `web/index.html`） |
-| GET | `/health` | 模型、记忆文件（`memory` 字段）、可见工具、技能数、写入策略、会话数、`http`/`httpScope`、`browser`/`browserScope`/`browserPages`、`cdpBrowser`/`cdpScope`/`cdpPages`、`browserDefault`（`playwright`|`cdp`）、`exec`/`execScope`/`execAllow`/`execTree`/`execApprove`（人审开着时另有 `execApproveTimeoutMs`、`execPending`） |
+| GET | `/health` | 模型、记忆文件（`memory` 字段）、可见工具、技能数、写入策略、会话数、`http`/`httpScope`（`all`|`allowlist`|`deny-all`）、`browser`/`browserScope`/`browserPages`、`cdpBrowser`/`cdpScope`/`cdpPages`、`browserDefault`（`playwright`|`cdp`）、`exec`/`execScope`/`execAllow`/`execTree`/`execApprove`（人审开着时另有 `execApproveTimeoutMs`、`execPending`） |
 | POST | `/chat` | `{"session":"可选","message":"...","stream":false}` → `{"session","answer","stopReason","steps","toolCalls","elapsedMs","events"}` |
 | POST | `/chat` | 加 `"stream":true` 或 `Accept: text/event-stream` → 逐帧 `data: {"type":...}` |
 | POST | `/reset` | `{"session":"..."}` 删除该会话的库内历史与内存缓存 |
@@ -796,7 +799,7 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 |---|---|---|
 | 文件写入/删除 | 拒绝一切 | `--allow-write`，或装配时传 `(ApprovalGate) request -> true` |
 | 文件读取范围 | 工作区沙箱 | `FileSystemPlugin` 的 `root` |
-| HTTP 出网 | 不装配工具 | `--allow-host` / `HttpTools` 的 `policy` |
+| HTTP 出网 | 不装配工具；装配后仍为 deny-all（`--enable-http` 单独用时） | `--enable-http` + `--allow-host` / `HttpTools` 的 `policy` |
 | 浏览器导航 | 不装配工具；装配后仍为 deny-all | `--enable-browser` / `--enable-cdp` + `--allow-host`（两套引擎共用同一份白名单） |
 | 执行本机进程 | 不装配工具 | `--allow-exec <program>` / `ShellTools` 的 `policy` |
 | 命令人审 | 不审（只看白名单） | `--exec-approve`：每条命令执行前挂在网页控制台（或 AgentCli 终端）等人表态 |

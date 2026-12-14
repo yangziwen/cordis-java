@@ -31,7 +31,8 @@
 #   root = ~/agent-ws                # 仅 root / skills 会展开开头的 ~
 #   model = glm-5.3
 #   base-url = http://127.0.0.1:8900/v1
-#   allow-host = *.corp.com, api.example.com    # 可逗号分隔，也可写成多行
+#   allow-host = *.corp.com, api.example.com    # 可逗号分隔，也可写成多行；http 与浏览器共用的白名单
+#   enable-http = true                          # 装配 http 工具（不写则不装配；单独写=全拒，配 allow-host 放行）
 #   enable-browser = true
 #   browser-channel =                # 留空 = 用 Playwright 自带的 chromium
 #   enable-cdp = true                # 第二套纯 CDP 引擎（cdp_* 工具），可与 enable-browser 同开
@@ -177,7 +178,7 @@ load_config()
                 done
                 set +f
                 ;;
-            allow-write|debug|enable-browser|browser-headful|enable-cdp|cdp-headful)
+            allow-write|debug|enable-http|enable-browser|browser-headful|enable-cdp|cdp-headful)
                 if is_true "$value"
                 then
                     CONFIG_ARGS+=("--$key")

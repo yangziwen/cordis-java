@@ -203,7 +203,7 @@ public final class AgentServerDemo {
 
     /**
      * HTTP 工具在<b>正式装配</b>（{@code AgentServer.start()}）下的可见性：
-     * 默认不挂（白名单默认拒绝 = 不给模型这种能力），显式配置后两个工具出现，
+     * 不写 {@code --enable-http} 就不挂（哪怕给了白名单），显式开启后两个工具出现，
      * 并且真能打穿一次本地请求。
      */
     private static int runHttpSelftest(Path root) throws Exception {
@@ -215,7 +215,7 @@ public final class AgentServerDemo {
             boolean disabledOk = "disabled".equals(health.path("http").asText())
                     && !toolList(health).contains("http_get");
             System.out.println("   " + (disabledOk ? "[PASS]" : "[FAIL]")
-                    + " 未配置白名单 → http=" + health.path("http").asText()
+                    + " 未开启 http → http=" + health.path("http").asText()
                     + ", " + health.path("tools").size() + " tools");
             if (!disabledOk) {
                 failures++;
@@ -224,7 +224,44 @@ public final class AgentServerDemo {
             plain.close();
         }
 
+        // 有白名单但没写 --enable-http：仍不装配 http 工具（白名单留给浏览器用）
+        AgentServer hostOnly = new AgentServer(selftestConfig(root.resolve("host-only"))
+                .httpAccess(HttpAccessPolicy.hosts("127.0.0.1"))).start();
+        try {
+            JsonNode health = call("http://127.0.0.1:" + hostOnly.port() + "/health", "GET", null);
+            boolean hostOnlyOk = "disabled".equals(health.path("http").asText())
+                    && !toolList(health).contains("http_get");
+            System.out.println("   " + (hostOnlyOk ? "[PASS]" : "[FAIL]")
+                    + " 只有白名单、未开 --enable-http → http=" + health.path("http").asText()
+                    + ", " + health.path("tools").size() + " tools");
+            if (!hostOnlyOk) {
+                failures++;
+            }
+        } finally {
+            hostOnly.close();
+        }
+
+        // --enable-http 单独开：工具在，但全拒（deny-all）
+        AgentServer denyAll = new AgentServer(selftestConfig(root.resolve("http-deny-all"))
+                .httpEnabled(true)).start();
+        try {
+            JsonNode health = call("http://127.0.0.1:" + denyAll.port() + "/health", "GET", null);
+            boolean denyOk = "enabled".equals(health.path("http").asText())
+                    && "deny-all".equals(health.path("httpScope").asText())
+                    && toolList(health).contains("http_get")
+                    && toolList(health).contains("http_post");
+            System.out.println("   " + (denyOk ? "[PASS]" : "[FAIL]")
+                    + " 只开 --enable-http → http=" + health.path("http").asText()
+                    + ", scope=" + health.path("httpScope").asText());
+            if (!denyOk) {
+                failures++;
+            }
+        } finally {
+            denyAll.close();
+        }
+
         AgentServer server = new AgentServer(selftestConfig(root.resolve("with-http"))
+                .httpEnabled(true)
                 .httpAccess(HttpAccessPolicy.hosts("127.0.0.1"))).start();
         try {
             String base = "http://127.0.0.1:" + server.port();
@@ -257,6 +294,7 @@ public final class AgentServerDemo {
 
         // 全开放行：httpScope 必须是 all，不然运维看不出自己在全开模式下
         AgentServer open = new AgentServer(selftestConfig(root.resolve("open-http"))
+                .httpEnabled(true)
                 .httpHosts("*")).start();
         try {
             JsonNode health = call("http://127.0.0.1:" + open.port() + "/health", "GET", null);
@@ -264,7 +302,7 @@ public final class AgentServerDemo {
                     && "all".equals(health.path("httpScope").asText())
                     && toolList(health).contains("http_get");
             System.out.println("   " + (openOk ? "[PASS]" : "[FAIL]")
-                    + " --allow-host '*' → http=" + health.path("http").asText()
+                    + " --enable-http + --allow-host '*' → http=" + health.path("http").asText()
                     + ", scope=" + health.path("httpScope").asText());
             if (!openOk) {
                 failures++;

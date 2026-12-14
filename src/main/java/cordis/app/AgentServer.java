@@ -124,10 +124,13 @@ import cordis.util.Maps;
  *
  * <h3>网络访问</h3>
  *
- * <p>默认<b>不装</b> HTTP 工具：一个能自拟 URL 的模型等于把内网访问权交出去。
- * 需要联网时显式给白名单（{@code --allow-host}，可重复），此时挂上
- * {@code http_get} / {@code http_post}；{@link HttpAccessPolicy} 对<b>每一跳
- * 重定向</b>重新校验，堵住「白名单地址 302 到内网」这条路。
+ * <p>HTTP 工具由独立开关 {@code --enable-http} 控制：<b>不写就不装</b>
+ * （模型看不到 {@code http_get} / {@code http_post}）。装了之后能访问哪些主机由
+ * 白名单 {@code --allow-host}（可重复）决定，缺省是 deny-all——工具在，但任何请求
+ * 都被拒（{@code /health} 的 {@code httpScope} 写 {@code deny-all}）；
+ * {@link HttpAccessPolicy} 对<b>每一跳重定向</b>重新校验，堵住「白名单地址 302
+ * 到内网」这条路。单独写 {@code --allow-host} 只提供白名单（浏览器 / CDP 复用），
+ * 不会装配 HTTP 工具。
  *
  * <p>{@code --allow-host '*'} 意为放行<b>全部主机</b>（仍只限 http/https），
  * 只用于本地调试：此时 {@code /health} 的 {@code httpScope} 会是 {@code all}，
@@ -347,7 +350,7 @@ public final class AgentServer implements AutoCloseable {
             // http 能力：policy 为空时 kit 自己空转——模型看不到出网工具，
             // 也省掉两个 function 定义在 system 里的预算
             fibers.add(ctx.registry.use(HttpKitPlugin.INSTANCE,
-                    Maps.of("policy", config.httpAccess(),
+                    Maps.of("policy", config.httpPolicy(),
                             "timeoutMs", config.httpTimeoutMs(),
                             "maxResponseBytes", config.httpMaxResponseBytes()))
                     .await().join());
@@ -608,10 +611,11 @@ public final class AgentServer implements AutoCloseable {
             body.put("debug", config.debug());
             body.put("write", config.approval() != null ? "custom"
                     : (config.allowWrite() ? "allowed" : "denied"));
-            HttpAccessPolicy httpAccess = config.httpAccess();
-            body.put("http", httpAccess == null ? "disabled" : "enabled");
-            if (httpAccess != null) {
-                body.put("httpScope", httpAccess.open() ? "all" : "allowlist");
+            HttpAccessPolicy httpPolicy = config.httpPolicy();
+            body.put("http", httpPolicy == null ? "disabled" : "enabled");
+            if (httpPolicy != null) {
+                body.put("httpScope", config.httpDenyAll() ? "deny-all"
+                        : (httpPolicy.open() ? "all" : "allowlist"));
             }
             BrowserService browser = ctx == null ? null : ctx.get("browser");
             body.put("browser", browser == null ? "disabled" : "enabled");
@@ -1502,11 +1506,15 @@ public final class AgentServer implements AutoCloseable {
                 + "  tools: " + server.visibleTools().size());
         System.out.println("[agent-server] debug: " + (server.config.debug()
                 ? "on（SSE stats 帧 + final 汇总）" : "off（--debug 开启观测）"));
-        HttpAccessPolicy httpAccess = server.config.httpAccess();
+        HttpAccessPolicy httpPolicy = server.config.httpPolicy();
         String httpLine;
-        if (httpAccess == null) {
-            httpLine = "off (用 --allow-host 放行后启用)";
-        } else if (httpAccess.open()) {
+        if (httpPolicy == null) {
+            httpLine = server.config.httpAccess() != null
+                    ? "off (已有白名单，但需 --enable-http 才装配 http 工具；白名单对浏览器仍生效)"
+                    : "off (用 --enable-http 启用；--allow-host 只提供白名单)";
+        } else if (server.config.httpDenyAll()) {
+            httpLine = "on (无白名单：所有请求都会被拒，用 --allow-host 放行)";
+        } else if (httpPolicy.open()) {
             httpLine = "on (全部主机放行 —— 模型可访问任意 http/https 地址，仅建议本地调试)";
         } else {
             httpLine = "on (白名单逐跳校验)";
@@ -1623,7 +1631,10 @@ public final class AgentServer implements AutoCloseable {
         System.out.println("  --allow-write     放行文件写入（默认为只读：写操作被拒绝）");
         System.out.println("  --debug            观测模式：SSE 推 stats 帧、final 带逐次历史文本统计");
         System.out.println("  --allow-host <h>  允许模型访问的主机，可重复（如 api.example.com、"
-                + "*.corp.com；'*' = 放行全部主机，仅建议本地调试）；不写则不装配 http 工具");
+                + "*.corp.com；'*' = 放行全部主机，仅建议本地调试）；是 http 与浏览器共用的"
+                + "白名单，本身不装配 http 工具");
+        System.out.println("  --enable-http     装配 http_get/http_post；不写则不装配 http 工具。"
+                + "单独写时策略为 deny-all（所有请求都会被拒），再配 --allow-host 才放行；默认关闭");
         System.out.println("  --enable-browser  装配 browser_* 工具（真正渲染页面的无头浏览器），"
                 + "导航闸门复用 --allow-host；默认关闭");
         System.out.println("  --browser-channel <name>  用系统安装的浏览器（默认 chrome；"
@@ -1679,6 +1690,9 @@ public final class AgentServer implements AutoCloseable {
         private boolean allowWrite;
 
         private HttpAccessPolicy httpAccess;
+
+        /** 是否装配 http 工具（--enable-http）；不写就不装，白名单（httpAccess）单独存在时只供浏览器复用 */
+        private boolean httpEnabled;
 
         private int httpTimeoutMs = 15000;
 
@@ -1752,6 +1766,8 @@ public final class AgentServer implements AutoCloseable {
                     config.debug = true;
                 } else if ("--allow-host".equals(arg)) {
                     allowedHosts.add(value(args, ++i, arg));
+                } else if ("--enable-http".equals(arg)) {
+                    config.httpEnabled = true;
                 } else if ("--enable-browser".equals(arg)) {
                     config.browser = true;
                 } else if ("--browser-channel".equals(arg)) {
@@ -1896,17 +1912,28 @@ public final class AgentServer implements AutoCloseable {
         }
 
         /**
-         * 启用 http 工具并给定访问策略；传 null 表示不装配 http 工具。
-         * 策略对每一跳重定向都会重新求值。
+         * 给 http 工具（以及复用它的浏览器）指定访问策略；策略对每一跳重定向都会
+         * 重新求值。注意它<b>不负责装配</b>：要装 http 工具需配合
+         * {@link #httpEnabled(boolean)}（{@code --enable-http}），否则只当白名单用。
          */
         public Config httpAccess(HttpAccessPolicy policy) {
             this.httpAccess = policy;
             return this;
         }
 
-        /** 便捷写法：按主机白名单启用 http 工具，语义见 {@link HttpAccessPolicy#hosts} */
+        /** 便捷写法：按主机白名单设置策略，语义见 {@link HttpAccessPolicy#hosts}；同样需配合 {@link #httpEnabled(boolean)} 才装配 http 工具 */
         public Config httpHosts(String... hosts) {
             this.httpAccess = HttpAccessPolicy.hosts(hosts);
+            return this;
+        }
+
+        /**
+         * 装配 http 工具（对应 {@code --enable-http}）；不写它就不装 {@code http_get} /
+         * {@code http_post}。单独开启而不给白名单时策略是 deny-all：工具在但全拒，
+         * 直到用 {@link #httpAccess} / {@link #httpHosts} 放行
+         */
+        public Config httpEnabled(boolean httpEnabled) {
+            this.httpEnabled = httpEnabled;
             return this;
         }
 
@@ -2095,6 +2122,27 @@ public final class AgentServer implements AutoCloseable {
 
         public HttpAccessPolicy httpAccess() {
             return httpAccess;
+        }
+
+        public boolean httpEnabled() {
+            return httpEnabled;
+        }
+
+        /**
+         * 装配 http 工具用的实际策略：{@code null} = 连工具都不装（HttpKitPlugin 空转）。
+         * 只有开了 {@link #httpEnabled(boolean)}（{@code --enable-http}）才会装配；
+         * 开了但没给白名单时是 deny-all（工具在但全拒）
+         */
+        public HttpAccessPolicy httpPolicy() {
+            if (!httpEnabled) {
+                return null;
+            }
+            return httpAccess == null ? HttpAccessPolicy.denyAll() : httpAccess;
+        }
+
+        /** 装配了 http 工具但没有任何白名单：工具会挂上，但任何请求都过不了 */
+        public boolean httpDenyAll() {
+            return httpEnabled && httpAccess == null;
         }
 
         public int httpTimeoutMs() {
