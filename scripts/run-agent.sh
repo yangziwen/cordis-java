@@ -34,6 +34,8 @@
 #   allow-host = *.corp.com, api.example.com    # 可逗号分隔，也可写成多行
 #   enable-browser = true
 #   browser-channel =                # 留空 = 用 Playwright 自带的 chromium
+#   enable-cdp = true                # 第二套纯 CDP 引擎（cdp_* 工具），可与 enable-browser 同开
+#   cdp-chrome =                     # 留空 = 自动探测本机 Chrome/Chromium/Edge
 #   allow-write = true
 #   debug = true
 #
@@ -161,6 +163,10 @@ load_config()
                 # 空值是合法配置：表示用 Playwright 自带的 chromium
                 CONFIG_ARGS+=("--browser-channel" "$value")
                 ;;
+            cdp-chrome)
+                # 空值是合法配置：表示自动探测本机 Chrome/Chromium/Edge
+                CONFIG_ARGS+=("--cdp-chrome" "$value")
+                ;;
             allow-host)
                 hosts=${value//,/ }
                 # 关掉通配符展开：* 是「放行全部主机」的写法，不能被当前目录的文件名替换掉
@@ -171,7 +177,7 @@ load_config()
                 done
                 set +f
                 ;;
-            allow-write|debug|enable-browser|browser-headful)
+            allow-write|debug|enable-browser|browser-headful|enable-cdp|cdp-headful)
                 if is_true "$value"
                 then
                     CONFIG_ARGS+=("--$key")

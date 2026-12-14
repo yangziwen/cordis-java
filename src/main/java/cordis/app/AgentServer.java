@@ -51,9 +51,12 @@ import cordis.agent.Tool;
 import cordis.agent.ToolComponent;
 import cordis.agent.ToolService;
 import cordis.agent.browser.BrowserTools;
+import cordis.agent.browser.CdpTools;
 import cordis.agent.llm.OpenAiLlmClient;
 import cordis.browser.BrowserPlugin;
 import cordis.browser.BrowserService;
+import cordis.browser.cdp.CdpBrowserPlugin;
+import cordis.browser.cdp.CdpBrowserService;
 import cordis.core.Context;
 import cordis.core.Disposable;
 import cordis.core.Fiber;
@@ -139,6 +142,13 @@ import cordis.util.Maps;
  *
  * <p>没给 {@code --allow-host} 时浏览器策略是 deny-all：工具在，但任何导航都被拒——
  * {@code /health} 的 {@code browserScope} 会写 {@code deny-all}，banner 也会点明。
+ *
+ * <p><b>第二套引擎（纯 CDP）</b>：{@code --enable-cdp} 另挂一套 {@code cdp_*} 八个工具，
+ * 直连 Chrome DevTools Protocol（不经过 Playwright / node），用本机 Chrome 或
+ * {@code --cdp-chrome <path>} 指定的可执行文件。两套开关互相独立、可同时开启：
+ * 同时开启时工具名前缀不同（{@code browser_*} 与 {@code cdp_*}）不会冲突，但
+ * <b>默认用 Playwright 那套</b>——system prompt 会明确交代，{@code /health} 的
+ * {@code browserDefault} 也会写 {@code playwright}。
  *
  * <h3>命令执行</h3>
  *
@@ -232,6 +242,15 @@ public final class AgentServer implements AutoCloseable {
         VENDOR.put("logo.png", "image/png");
     }
 
+    /** 两套浏览器同时启用时的额外交代：默认用 Playwright 那套 */
+    private static final String DUAL_BROWSER_NOTE =
+            "浏览器有两套工具：browser_*（Playwright 引擎）与 cdp_*（CDP 直连引擎），"
+                    + "两套的 pageId 互不通用。默认一律用 browser_*；只有用户明确要求用 cdp_*"
+                    + " 或要对比两套引擎时才用 cdp_*。";
+
+    /** CDP 引擎的 Chrome 路径（等价于 --cdp-chrome） */
+    private static final String ENV_CDP_CHROME = "CORDIS_JAVA_CDP_CHROME";
+
     private static final String BASE_SYSTEM =
             "你可以调用工具。system 里如果有技能清单，遇到匹配的任务必须先 use_skill"
                     + " 加载该技能的正文，再严格按正文的指引操作；不得仅凭清单里的描述直接动手。"
@@ -312,7 +331,12 @@ public final class AgentServer implements AutoCloseable {
                 SkillService current = ctx.get("skills");
                 String section = current == null ? "" : current.systemSection();
                 String base = config.system() == null ? BASE_SYSTEM : config.system();
-                return section.isEmpty() ? base : base + "\n\n" + section;
+                String prompt = section.isEmpty() ? base : base + "\n\n" + section;
+                if (config.browser() && config.cdpBrowser()) {
+                    // 两套都在：告诉模型默认走哪套，免得它在 browser_* / cdp_* 之间来回试
+                    prompt = prompt + "\n\n" + DUAL_BROWSER_NOTE;
+                }
+                return prompt;
             };
             // 核心套装：agent + 会话层 + 文件工具 + 技能工具，一次装齐。
             // 「什么算一个能跑的 agent」这条知识收在 kit 里，宿主不再逐根装配
@@ -350,6 +374,17 @@ public final class AgentServer implements AutoCloseable {
                         "channel", config.browserChannel(),
                         "timeoutMs", config.browserTimeoutMs())).await().join());
                 fibers.add(ctx.registry.use(BrowserTools.INSTANCE, Maps.of()).await().join());
+            }
+            // 第二套引擎：纯 CDP 直连 Chrome，独立开关（--enable-cdp），与上面那套可同时开；
+            // 导航闸门共用同一份 browserPolicy，所以 --allow-host 不需要写两遍
+            if (config.cdpBrowser()) {
+                fibers.add(ctx.registry.use(CdpBrowserPlugin.INSTANCE, Maps.of(
+                        "policy", config.browserPolicy(),
+                        "screenshotDir", root.resolve("screenshots").toString(),
+                        "headless", config.cdpHeadless(),
+                        "chrome", config.cdpChrome(),
+                        "timeoutMs", config.browserTimeoutMs())).await().join());
+                fibers.add(ctx.registry.use(CdpTools.INSTANCE, Maps.of()).await().join());
             }
             for (Tool tool : config.tools()) {
                 fibers.add(ctx.registry.use(new ToolComponent(tool), Maps.of()).await().join());
@@ -585,6 +620,18 @@ public final class AgentServer implements AutoCloseable {
                 body.put("browserScope", config.browserDenyAll() ? "deny-all"
                         : (browserPolicy.open() ? "all" : "allowlist"));
                 body.put("browserPages", browser.pageCount());
+            }
+            CdpBrowserService cdp = ctx == null ? null : ctx.get("cdp.browser");
+            body.put("cdpBrowser", cdp == null ? "disabled" : "enabled");
+            if (cdp != null) {
+                HttpAccessPolicy cdpPolicy = config.browserPolicy();
+                body.put("cdpScope", config.browserDenyAll() ? "deny-all"
+                        : (cdpPolicy.open() ? "all" : "allowlist"));
+                body.put("cdpPages", cdp.pageCount());
+            }
+            if (browser != null || cdp != null) {
+                // 两套同开时默认用 Playwright：模型侧由 system prompt 交代，这里给运维看
+                body.put("browserDefault", browser != null ? "playwright" : "cdp");
             }
             ShellService shell = ctx == null ? null : ctx.get("shell");
             body.put("exec", shell == null ? "disabled" : "enabled");
@@ -1479,6 +1526,24 @@ public final class AgentServer implements AutoCloseable {
         } else {
             System.out.println("[agent-server] browser tools: off (用 --enable-browser 启用)");
         }
+        if (server.config.cdpBrowser()) {
+            HttpAccessPolicy cdpPolicy = server.config.browserPolicy();
+            String cdpLine;
+            if (server.config.browserDenyAll()) {
+                cdpLine = "on (无白名单：所有导航都会被拒，用 --allow-host 放行)";
+            } else if (cdpPolicy.open()) {
+                cdpLine = "on (全部主机放行 —— 仅建议本地调试)";
+            } else {
+                cdpLine = "on (白名单逐跳校验，纯 CDP 引擎，截图落在 <root>/screenshots)";
+            }
+            System.out.println("[agent-server] cdp tools: " + cdpLine);
+        } else {
+            System.out.println("[agent-server] cdp tools: off (用 --enable-cdp 启用)");
+        }
+        if (server.config.browser() && server.config.cdpBrowser()) {
+            System.out.println("[agent-server] browser default: browser_* (Playwright)；"
+                    + "cdp_* 同时可用，模型仅在明确要求时用它");
+        }
         CommandPolicy execPolicy = server.config.execPolicy();
         if (execPolicy == null) {
             System.out.println("[agent-server] exec: off (用 --allow-exec <program> 放行后启用"
@@ -1564,6 +1629,12 @@ public final class AgentServer implements AutoCloseable {
         System.out.println("  --browser-channel <name>  用系统安装的浏览器（默认 chrome；"
                 + "'' = 用 Playwright 自带二进制）");
         System.out.println("  --browser-headful  有界面启动浏览器（便于看一眼它到底在干什么，默认无头）");
+        System.out.println("  --enable-cdp      再装一套 cdp_* 工具：纯 CDP 引擎（直连 Chrome DevTools"
+                + " Protocol，不经过 Playwright/node），导航闸门同样复用 --allow-host；"
+                + "与 --enable-browser 同开时默认用 browser_*；默认关闭");
+        System.out.println("  --cdp-chrome <path>  CDP 引擎用的 Chrome/Chromium 可执行文件；不写则自动探测"
+                + "（也可用环境变量 " + ENV_CDP_CHROME + "）");
+        System.out.println("  --cdp-headful      CDP 引擎有界面启动 Chrome（默认无头）");
         System.out.println("  --allow-exec <prog>  允许模型执行的本机程序，可重复（如 python3、sh、node）；"
                 + "不写则不装配 run_script。脚本必须先写进工作区再执行，argv 不经过 shell");
         System.out.println("  --exec-timeout <ms>  单次执行超时，默认 "
@@ -1624,6 +1695,14 @@ public final class AgentServer implements AutoCloseable {
 
         private int browserTimeoutMs = 20000;
 
+        /** 是否装配第二套浏览器引擎（纯 CDP，工具名 cdp_*） */
+        private boolean cdpBrowser;
+
+        /** CDP 引擎用的 Chrome 路径；空串 = 自动探测本机 Chrome/Chromium/Edge */
+        private String cdpChrome = "";
+
+        private boolean cdpHeadless = true;
+
         /** 命令执行策略；null 表示不装配 run_script（默认） */
         private CommandPolicy execPolicy;
 
@@ -1679,6 +1758,12 @@ public final class AgentServer implements AutoCloseable {
                     config.browserChannel = value(args, ++i, arg);
                 } else if ("--browser-headful".equals(arg)) {
                     config.browserHeadless = false;
+                } else if ("--enable-cdp".equals(arg)) {
+                    config.cdpBrowser = true;
+                } else if ("--cdp-chrome".equals(arg)) {
+                    config.cdpChrome = value(args, ++i, arg);
+                } else if ("--cdp-headful".equals(arg)) {
+                    config.cdpHeadless = false;
                 } else if ("--allow-exec".equals(arg)) {
                     allowedPrograms.add(program(value(args, ++i, arg)));
                 } else if ("--exec-timeout".equals(arg)) {
@@ -1863,6 +1948,23 @@ public final class AgentServer implements AutoCloseable {
             return this;
         }
 
+        /** 装配第二套浏览器工具 cdp_*（纯 CDP 引擎），导航闸门同样复用 {@link #browserPolicy()} */
+        public Config cdpBrowser(boolean cdpBrowser) {
+            this.cdpBrowser = cdpBrowser;
+            return this;
+        }
+
+        /** CDP 引擎用的 Chrome 可执行文件；空串 = 自动探测 */
+        public Config cdpChrome(String chrome) {
+            this.cdpChrome = chrome;
+            return this;
+        }
+
+        public Config cdpHeadless(boolean headless) {
+            this.cdpHeadless = headless;
+            return this;
+        }
+
         /**
          * 启用 {@code run_script} 并给定执行策略；传 null 表示不装配。
          *
@@ -2030,6 +2132,18 @@ public final class AgentServer implements AutoCloseable {
 
         public int browserTimeoutMs() {
             return browserTimeoutMs;
+        }
+
+        public boolean cdpBrowser() {
+            return cdpBrowser;
+        }
+
+        public String cdpChrome() {
+            return cdpChrome;
+        }
+
+        public boolean cdpHeadless() {
+            return cdpHeadless;
         }
 
         /** 生效的执行策略；null 表示不装配 run_script */
