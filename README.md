@@ -581,7 +581,25 @@ SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（
 ```
 
 默认读取 SSE 并逐帧输出；`--no-stream` 回退为一次性 JSON；`--session` 显式指定会话；
-`--resume` 续用上次保存的会话 id；内置 `/help` `/health` `/history` `/reset` `/exit`。
+`--resume` 续用上次保存的会话 id；内置 `/help` `/health` `/history` `/reset` `/approve`
+`/deny` `/exit`。
+
+**执行审批不用开关**：客户端始终按「支持审批」的方式运行——守护线程轮询 `GET /approvals`
+（有待审 700ms、空闲 2s，服务端没开 `--exec-approve` 时该端点回 400，降频到 10s 并保持沉默）。
+模型每次要执行命令时，终端停下来问 `允许执行? [y/N]`，只有明确的 `y`/`yes` 才放行，回车即拒；
+服务端超时（默认 120s）自动拒绝。这样 CLI 与服务端的配置不需要对齐，任一侧换了配置都不会让
+另一半静默失效。
+
+能不能当场问，只看两件事：**这一轮正跑着**（主线程阻塞在读 SSE，stdin 空着）**且 stdin 锁现在
+没被 REPL 攥着**（`tryLock`）。判据里没有 `System.console()`——IDE 的运行窗口、桌面客户端里的
+shell 都让它返回 `null`，可 stdin 照样能读，用它当判据会把「人明明坐在终端前」误判成管道，只剩
+一句 `/approve` 提示。真正的判据是「读得到一行吗」：`readLine()` 返回 `null`（管道读完、被重定向到
+`/dev/null`）时才退回 `/approve`、`/deny`，绝不让人对着一个不会再响应的提示等超时。
+
+已验证的路径：内联 `y` → `✓ 已允许执行` 且命令真跑出 stdout；内联 `n` → 模型收到 `denied` 与
+hint；`/approve`、`/deny` → 同样生效，且提示先于口令打印（这一条在加 `tryLock` 之前是坏的：
+`REPL` 空转时持锁阻塞在 `readLine` 上，审批线程永远拿不到锁，30 秒一声不响）；服务端未开审批 →
+CLI 完全静默、命令直接执行。
 
 **Ctrl-C 也能打断**，且两种模式都行：跑着的时候按下 → 客户端自己发 `POST /stop`，然后**继续读完**这条流
 （所以要看到终答那段才回到提示符），打印 `⏹ 已停止` 与 `CANCELLED，n 轮`；空闲时按下 → 退出；
@@ -737,7 +755,7 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 | HTTP 出网 | 不装配工具 | `--allow-host` / `HttpTools` 的 `policy` |
 | 浏览器导航 | 不装配工具；装配后仍为 deny-all | `--enable-browser` + `--allow-host` |
 | 执行本机进程 | 不装配工具 | `--allow-exec <program>` / `ShellTools` 的 `policy` |
-| 命令人审 | 不审（只看白名单） | `--exec-approve`：每条命令执行前挂在网页控制台等人表态 |
+| 命令人审 | 不审（只看白名单） | `--exec-approve`：每条命令执行前挂在网页控制台（或 AgentCli 终端）等人表态 |
 | 浏览本机文件 | 始终拒绝 | `file://` / `data:` 直接拒绝 |
 
 设计取舍：**允许模型自行构造 URL 等同于授予内网访问能力**，因此网络能力默认不存在，而非存在但受限。四道关口（fs / http / browser / shell）相互独立，可按需单独启用。

@@ -118,7 +118,9 @@ public final class ApprovalBoard implements ExecApproval {
 
     @Override
     public String describe() {
-        return "web console approval";
+        // 这句会拼进拒绝理由（"command not approved: … （人工审批）"），所以不点
+        // 具体是哪个界面——网页控制台、终端、还是别的客户端，都可能来批
+        return "人工审批";
     }
 
     @Override
