@@ -45,6 +45,8 @@ import cordis.core.Promise;
  * <ul>
  *   <li>{@code root}（必填）：工作区根；命令的 cwd 与脚本文件都必须落在它下面</li>
  *   <li>{@code policy}：{@link CommandPolicy}，缺省 deny-all</li>
+ *   <li>{@code approval}（可选）：{@link ExecApproval}，把“这一次准不准跑”
+ *       交给外部（例如网页控制台的允许/拒绝）；缺省不装人审</li>
  *   <li>{@code timeoutMs}（默认 60000，单次上限 10 分钟）</li>
  *   <li>{@code maxOutputBytes}（默认 32768，stdout / stderr 各自封顶）</li>
  *   <li>{@code maxConcurrent}（默认 4，同时进行的子进程数）</li>
@@ -85,6 +87,8 @@ public class ShellPlugin implements Component {
         final CommandPolicy policy = config.get("policy") instanceof CommandPolicy
                 ? (CommandPolicy) config.get("policy")
                 : CommandPolicy.denyAll();
+        final ExecApproval approval = config.get("approval") instanceof ExecApproval
+                ? (ExecApproval) config.get("approval") : null;
         final long timeoutMs = longConfig(config, "timeoutMs", ShellService.DEFAULT_TIMEOUT_MS);
         final int maxOutputBytes =
                 (int) longConfig(config, "maxOutputBytes", ShellService.DEFAULT_MAX_OUTPUT_BYTES);
@@ -99,9 +103,10 @@ public class ShellPlugin implements Component {
                 throw new IllegalStateException("shell root is not a directory: " + raw);
             }
             Path realRoot = raw.toRealPath();
-            LOG.info("shell root ready: {} (policy={}, scriptsOnly={})", realRoot, policy, scriptsOnly);
+            LOG.info("shell root ready: {} (policy={}, scriptsOnly={}, approval={})", realRoot,
+                    policy, scriptsOnly, approval == null ? "none" : approval.describe());
             return realRoot;
-        }).then(realRoot -> new ShellService(ctx, realRoot, policy, timeoutMs,
+        }).then(realRoot -> new ShellService(ctx, realRoot, policy, approval, timeoutMs,
                 maxOutputBytes, maxConcurrent, scriptsOnly, extraEnv)
         ).then(service -> (Disposable) () -> {
             // 无句柄可关：子进程的生命周期由每次调用自己管（超时清理见 ShellService）

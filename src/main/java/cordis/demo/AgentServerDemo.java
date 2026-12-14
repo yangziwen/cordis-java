@@ -11,10 +11,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import cordis.agent.LlmClient;
 import cordis.agent.LlmMessage;
@@ -76,6 +79,7 @@ public final class AgentServerDemo {
             failures += runHttpSelftest(root);
             failures += runBrowserSelftest(root);
             failures += runExecSelftest(root);
+            failures += runExecApproveSelftest(root);
         } finally {
             server.close();
         }
@@ -440,6 +444,169 @@ public final class AgentServerDemo {
         return failures;
     }
 
+    /**
+     * 人审关口（{@code --exec-approve}）接到网页控制台：请求真的会停在
+     * {@code /approvals} 上等人，允许了才跑、拒了就以 {@code denied} 回给模型，
+     * 没人在 {@code execApproveTimeoutMs} 内表态就自动拒绝。
+     *
+     * <p>三条断言都不能在工具线程上同步做：审批就是"卡住等一个人"，所以工具
+     * 放到另一个线程里跑，主线程扮演控制台去轮询和表态。
+     */
+    private static int runExecApproveSelftest(Path root) throws Exception {
+        int failures = 0;
+
+        // 没开审批：/approvals 不该是个能用的端点，health 也要明说 none
+        AgentServer plain = new AgentServer(selftestConfig(root.resolve("no-approve"))
+                .allowExec("sh")).start();
+        try {
+            String base = "http://127.0.0.1:" + plain.port();
+            JsonNode health = call(base + "/health", "GET", null);
+            int status = statusOf(base + "/approvals", "GET", null);
+            boolean noneOk = "none".equals(health.path("execApprove").asText())
+                    && status == 400;
+            System.out.println("   " + (noneOk ? "[PASS]" : "[FAIL]")
+                    + " 未开审批 → execApprove=" + health.path("execApprove").asText()
+                    + ", GET /approvals → HTTP " + status);
+            if (!noneOk) {
+                failures++;
+            }
+        } finally {
+            plain.close();
+        }
+
+        Path workspace = root.resolve("with-approve");
+        Files.createDirectories(workspace);
+        AgentServer server = new AgentServer(selftestConfig(workspace)
+                .allowExec("sh")
+                .execApprove(true)
+                .execApproveTimeoutMs(6000)).start();
+        try {
+            String base = "http://127.0.0.1:" + server.port();
+            JsonNode health = call(base + "/health", "GET", null);
+            boolean enabledOk = "web".equals(health.path("execApprove").asText())
+                    && health.path("execApproveTimeoutMs").asLong() == 6000L
+                    && health.path("execPending").asInt() == 0;
+            System.out.println("   " + (enabledOk ? "[PASS]" : "[FAIL]")
+                    + " --exec-approve → execApprove=" + health.path("execApprove").asText()
+                    + ", 超时 " + health.path("execApproveTimeoutMs").asLong() + "ms");
+            if (!enabledOk) {
+                failures++;
+            }
+
+            Files.write(workspace.resolve("hello.sh"),
+                    "echo approve-ok\n".getBytes(StandardCharsets.UTF_8));
+            Tool runScript = findTool(server.context().get("agent.tools"), "run_script");
+
+            // 1) 允许：工具卡在审批上，控制台点允许后拿到正常结果
+            FutureTask<JsonNode> allowed = startRun(runScript, "hello.sh", "approve-allow");
+            JsonNode pending = waitPending(base, 5000);
+            String id = pending == null ? "" : pending.path("id").asText();
+            boolean seenOk = pending != null
+                    && "sh".equals(pending.path("program").asText())
+                    && pending.path("command").asText().contains("hello.sh");
+            System.out.println("   " + (seenOk ? "[PASS]" : "[FAIL]")
+                    + " 待审请求 → program=" + pending.path("program").asText()
+                    + ", command=" + pending.path("command").asText());
+            if (!seenOk) {
+                failures++;
+            }
+            decide(base, id, true);
+            JsonNode ran = allowed.get(10, TimeUnit.SECONDS);
+            boolean allowOk = ran.path("succeeded").asBoolean()
+                    && ran.path("stdout").asText().contains("approve-ok");
+            System.out.println("   " + (allowOk ? "[PASS]" : "[FAIL]")
+                    + " 点允许 → exit=" + ran.path("exitCode").asInt()
+                    + ", stdout=" + ran.path("stdout").asText().trim());
+            if (!allowOk) {
+                failures++;
+            }
+
+            // 2) 拒绝：命令一次都没执行，模型收到的是数据不是异常
+            FutureTask<JsonNode> rejected = startRun(runScript, "hello.sh", "approve-deny");
+            JsonNode deniedPending = waitPending(base, 5000);
+            decide(base, deniedPending == null ? "" : deniedPending.path("id").asText(), false);
+            JsonNode denied = rejected.get(10, TimeUnit.SECONDS);
+            boolean denyOk = denied.path("denied").asBoolean()
+                    && denied.path("error").asText().contains("not approved")
+                    && !denied.path("succeeded").asBoolean();
+            System.out.println("   " + (denyOk ? "[PASS]" : "[FAIL]")
+                    + " 点拒绝 → denied=" + denied.path("denied").asBoolean()
+                    + ", error=" + brief(denied.path("error").asText(), 60));
+            if (!denyOk) {
+                failures++;
+            }
+
+            // 3) 没人表态：超时自动拒绝，且不能拖到默认的两分钟
+            JsonNode pendingLeft = call(base + "/approvals", "GET", null);
+            boolean drainedOk = pendingLeft.path("pending").size() == 0;
+            System.out.println("   " + (drainedOk ? "[PASS]" : "[FAIL]")
+                    + " 两条都判完 → 剩余待审 " + pendingLeft.path("pending").size());
+            if (!drainedOk) {
+                failures++;
+            }
+        } finally {
+            server.close();
+        }
+
+        AgentServer impatient = new AgentServer(selftestConfig(root.resolve("approve-timeout"))
+                .allowExec("sh")
+                .execApprove(true)
+                .execApproveTimeoutMs(400)).start();
+        try {
+            Path impatientRoot = root.resolve("approve-timeout");
+            Files.write(impatientRoot.resolve("hello.sh"),
+                    "echo should-not-run\n".getBytes(StandardCharsets.UTF_8));
+            Tool runScript = findTool(impatient.context().get("agent.tools"), "run_script");
+            long startedAt = System.currentTimeMillis();
+            JsonNode expired = JSON.readTree(runScript.run("{\"script\":\"hello.sh\"}"));
+            long elapsed = System.currentTimeMillis() - startedAt;
+            boolean timeoutOk = expired.path("denied").asBoolean()
+                    && expired.path("error").asText().contains("timed out")
+                    && elapsed < 5000;
+            System.out.println("   " + (timeoutOk ? "[PASS]" : "[FAIL]")
+                    + " 没人表态 → 等 " + elapsed + "ms 后 denied="
+                    + expired.path("denied").asBoolean()
+                    + ", error=" + brief(expired.path("error").asText(), 60));
+            if (!timeoutOk) {
+                failures++;
+            }
+        } finally {
+            impatient.close();
+        }
+        return failures;
+    }
+
+    /** 工具跑在独立线程上：审批会阻塞调用线程，主线程得空出来扮演控制台 */
+    private static FutureTask<JsonNode> startRun(Tool tool, String script, String name) {
+        FutureTask<JsonNode> task = new FutureTask<JsonNode>(
+                () -> JSON.readTree(tool.run("{\"script\":\"" + script + "\"}")));
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        thread.start();
+        return task;
+    }
+
+    /** 等到至少有一条待审请求，返回排在最前的那条；超时返回 null */
+    private static JsonNode waitPending(String base, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            JsonNode data = call(base + "/approvals", "GET", null);
+            if (data.path("pending").size() > 0) {
+                return data.path("pending").get(0);
+            }
+            Thread.sleep(50);
+        }
+        return null;
+    }
+
+    /** 控制台的一次表态：POST /approvals {id, allow} */
+    private static void decide(String base, String id, boolean allow) throws Exception {
+        ObjectNode body = JSON.createObjectNode();
+        body.put("id", id);
+        body.put("allow", allow);
+        call(base + "/approvals", "POST", body.toString());
+    }
+
     /** 自检用的 server 配置（与主流程同构，只少了 sleep 工具） */
     private static AgentServer.Config selftestConfig(Path root) {
         return new AgentServer.Config()
@@ -603,6 +770,31 @@ public final class AgentServerDemo {
 
     private static JsonNode call(String url, String method, String body) throws Exception {
         return JSON.readTree(callRaw(url, method, body));
+    }
+
+    /**
+     * 只要状态码：断言"关掉审批时这个端点不该能用"，拿到 400 本身就是期望结果，
+     * 走 {@link #call} 会直接抛异常，读起来比状态码费劲。
+     */
+    private static int statusOf(String url, String method, String body) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setRequestMethod(method);
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(10000);
+        if (body != null) {
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int status = connection.getResponseCode();
+        InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+        if (in != null) {
+            readAll(in);                     // 读完再关：不读完连接不会复用
+        }
+        connection.disconnect();
+        return status;
     }
 
     /** 返回原始响应文本（SSE 不是 JSON，parse 不适用） */

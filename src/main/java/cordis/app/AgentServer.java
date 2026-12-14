@@ -64,6 +64,7 @@ import cordis.fs.FileSystemService;
 import cordis.http.HttpAccessPolicy;
 import cordis.skill.SkillPlugin;
 import cordis.skill.SkillService;
+import cordis.shell.ApprovalBoard;
 import cordis.shell.CommandPolicy;
 import cordis.shell.ShellService;
 import cordis.sqlite.SqlitePlugin;
@@ -257,6 +258,14 @@ public final class AgentServer implements AutoCloseable {
     /** 只关闭自己创建的模型客户端；外部注入的由宿主负责 */
     private boolean ownsLlm;
 
+    /**
+     * 执行审批板；{@code null} 表示不人审（只白名单）。
+     *
+     * <p>生命周期跟 server 走：{@link #close()} 先把它关掉，把挂在 worker 线程上
+     * 等审批的请求全部放掉，否则关服要等满审批超时。
+     */
+    private ApprovalBoard approvals;
+
     private boolean closed;
 
     public AgentServer(Config config) {
@@ -320,9 +329,14 @@ public final class AgentServer implements AutoCloseable {
                     .await().join());
             // 命令执行：policy 为空时 kit 自己空转——模型看不到 run_script。
             // 沙箱边界就是工作区根，与 fs 工具同一个目录
+            // 人审：把“这一次准不准跑”挂到网页控制台上（--exec-approve）
+            if (config.execApprove()) {
+                approvals = new ApprovalBoard(config.execApproveTimeoutMs());
+            }
             fibers.add(ctx.registry.use(ShellKitPlugin.INSTANCE,
                     Maps.of("root", root.toString(),
                             "policy", config.execPolicy(),
+                            "approval", approvals,
                             "interpreter", config.execInterpreter(),
                             "timeoutMs", config.execTimeoutMs()))
                     .await().join());
@@ -351,6 +365,7 @@ public final class AgentServer implements AutoCloseable {
             http.createContext("/history", this::handleHistory);
             http.createContext("/sessions", this::handleSessions);
             http.createContext("/files", this::handleFiles);
+            http.createContext("/approvals", this::handleApprovals);
             http.createContext("/reveal", this::handleReveal);
             http.createContext("/vendor", this::handleVendor);
             http.setExecutor(Executors.newFixedThreadPool(HTTP_THREADS, r -> {
@@ -387,6 +402,10 @@ public final class AgentServer implements AutoCloseable {
             return;
         }
         closed = true;
+        if (approvals != null) {
+            // 先放掉挂起的执行请求：worker 线程还卡在等审批，不唤醒就要等到超时
+            approvals.close();
+        }
         if (http != null) {
             http.stop(0);
         }
@@ -578,6 +597,12 @@ public final class AgentServer implements AutoCloseable {
                 for (String program : config.execAllowlist()) {
                     allow.add(program);
                 }
+                // 人审是最容易被忘掉的开关：开了它，命令会一直等到有人点
+                body.put("execApprove", approvals == null ? "none" : "web");
+                if (approvals != null) {
+                    body.put("execApproveTimeoutMs", approvals.timeoutMs());
+                    body.put("execPending", approvals.pendingCount());
+                }
             }
             ArrayNode names = body.putArray("tools");
             for (Tool tool : visibleTools()) {
@@ -736,6 +761,78 @@ public final class AgentServer implements AutoCloseable {
         } catch (Exception e)
         {
             LOG.warn("sessions failed", e);
+            writeError(exchange, 500, messageOf(e));
+        }
+    }
+
+    /**
+     * 执行审批：{@code GET} 列出待审请求，{@code POST {id, allow}} 给出结论。
+     *
+     * <p>为什么是轮询而不是 SSE：待审请求由能力层在 worker 线程上挂起，与
+     * 某一次 {@code /chat} 的 SSE 流没有天然绑定（同一轮里可能连着请示两次，
+     * 也可能由 CLI 或定时任务触发）。把审批当成一个独立资源，能力层与传输层
+     * 都不必为对方改造。
+     *
+     * <p>未开启 {@code --exec-approve} 时返回 400：端点存在但明确告诉你
+     * "没人会来审批"，比 404 更容易排查。
+     */
+    private void handleApprovals(HttpExchange exchange)
+            throws IOException {
+        if (approvals == null) {
+            writeError(exchange, 400, "exec approval is off (start with --exec-approve"
+                    + " plus at least one --allow-exec)");
+            return;
+        }
+        try {
+            String method = exchange.getRequestMethod();
+            if ("GET".equalsIgnoreCase(method)) {
+                ObjectNode body = JSON.createObjectNode();
+                body.put("timeoutMs", approvals.timeoutMs());
+                long now = System.currentTimeMillis();
+                ArrayNode items = body.putArray("pending");
+                for (ApprovalBoard.Pending pending : approvals.pending()) {
+                    ObjectNode item = items.addObject();
+                    item.put("id", pending.id);
+                    item.put("program", pending.program);
+                    item.put("command", pending.command);
+                    item.put("cwd", pending.cwd.isEmpty() ? "." : pending.cwd);
+                    item.put("requestedAt", pending.requestedAt);
+                    item.put("waitedMs", now - pending.requestedAt);
+                    ArrayNode argv = item.putArray("argv");
+                    for (String arg : pending.argv) {
+                        argv.add(arg);
+                    }
+                }
+                write(exchange, 200, JSON.writeValueAsBytes(body));
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(method)) {
+                writeError(exchange, 405, "use GET or POST");
+                return;
+            }
+            JsonNode request = JSON.readTree(readBody(exchange));
+            String id = text(request, "id");
+            if (id.isEmpty()) {
+                writeError(exchange, 400, "missing \"id\"");
+                return;
+            }
+            if (!request.has("allow")) {
+                writeError(exchange, 400, "missing \"allow\"");
+                return;
+            }
+            boolean allow = request.path("allow").asBoolean(false);
+            if (!approvals.decide(id, allow)) {
+                // 重复点击、或请求已经超时:不算错误,但要让调用方知道这个决议没生效
+                writeError(exchange, 404, "no pending approval: " + id);
+                return;
+            }
+            ObjectNode body = JSON.createObjectNode();
+            body.put("ok", true);
+            body.put("id", id);
+            body.put("allow", allow);
+            write(exchange, 200, JSON.writeValueAsBytes(body));
+        } catch (Exception e) {
+            LOG.warn("approvals failed", e);
             writeError(exchange, 500, messageOf(e));
         }
     }
@@ -1394,6 +1491,18 @@ public final class AgentServer implements AutoCloseable {
                     + server.config.execAllowlist() + ", 默认解释器="
                     + server.config.execInterpreter() + ", timeout="
                     + server.config.execTimeoutMs() + "ms" + tree + ")");
+            if (server.approvals != null) {
+                System.out.println("[agent-server] exec approval: on (网页控制台确认；"
+                        + "超时 " + server.approvals.timeoutMs() + "ms 后自动拒绝)");
+                if (!isLoopback(server.config.host())) {
+                    System.out.println("[agent-server] ⚠ 绑定了非回环地址 " + server.config.host()
+                            + "：审批端点对同网段可见，相当于把执行许可交给网络");
+                }
+                if (server.visibleTools().stream().noneMatch(t -> "run_script".equals(t.name()))) {
+                    System.out.println("[agent-server] ⚠ 审批已开但 run_script 未装配："
+                            + "检查 --allow-exec 是否给了程序");
+                }
+            }
         }
         if (server.skillCount() == 0) {
             System.out.println("[agent-server] 提示：把技能放到 "
@@ -1420,6 +1529,15 @@ public final class AgentServer implements AutoCloseable {
             return "127.0.0.1";
         }
         return host;
+    }
+
+    /**
+     * 是否只对本机开放。审批端点认的是"谁先点了允许"，绑到通配地址就意味着
+     * 同网段的任何人都能替用户点头——banner 要为此说一句话。
+     */
+    private static boolean isLoopback(String host) {
+        return "127.0.0.1".equals(host) || "::1".equals(host) || "[::1]".equals(host)
+                || "localhost".equalsIgnoreCase(host);
     }
 
     private static void printUsage() {
@@ -1450,6 +1568,9 @@ public final class AgentServer implements AutoCloseable {
                 + "不写则不装配 run_script。脚本必须先写进工作区再执行，argv 不经过 shell");
         System.out.println("  --exec-timeout <ms>  单次执行超时，默认 "
                 + ShellService.DEFAULT_TIMEOUT_MS + "（超时会清理整棵进程树）");
+        System.out.println("  --exec-approve    每次执行前先在网页控制台确认（需至少一个 --allow-exec）；"
+                + "默认不审，只靠白名单。没人点满 " + ApprovalBoard.DEFAULT_TIMEOUT_MS
+                + "ms 就自动拒绝");
         System.out.println("  --help            显示本帮助");
         System.out.println();
         System.out.println("凭证只从环境变量读：" + ENV_APP_ID + " / " + ENV_BASE_URL
@@ -1514,6 +1635,11 @@ public final class AgentServer implements AutoCloseable {
 
         private long execTimeoutMs = ShellService.DEFAULT_TIMEOUT_MS;
 
+        /** 是否把每次执行挂起、等网页控制台点头（{@code --exec-approve}） */
+        private boolean execApprove;
+
+        private long execApproveTimeoutMs = ApprovalBoard.DEFAULT_TIMEOUT_MS;
+
         private String system;
 
         private LlmClient llm;
@@ -1557,6 +1683,8 @@ public final class AgentServer implements AutoCloseable {
                     allowedPrograms.add(program(value(args, ++i, arg)));
                 } else if ("--exec-timeout".equals(arg)) {
                     config.execTimeoutMs = number(arg, value(args, ++i, arg));
+                } else if ("--exec-approve".equals(arg)) {
+                    config.execApprove = true;
                 } else if ("--port".equals(arg)) {
                     config.port = number(arg, value(args, ++i, arg));
                 } else if ("--bind".equals(arg)) {
@@ -1586,6 +1714,11 @@ public final class AgentServer implements AutoCloseable {
                 config.execPolicy = CommandPolicy.allowlist(
                         allowedPrograms.toArray(new String[allowedPrograms.size()]));
                 config.execAllow.addAll(allowedPrograms);
+            }
+            if (config.execApprove && config.execPolicy == null) {
+                // 人审是白名单之上的一道，不能反过来替代白名单
+                throw new IllegalArgumentException("--exec-approve 需要至少一个 --allow-exec："
+                        + "审批只在白名单内部生效，不会自己放开程序");
             }
             return config;
         }
@@ -1766,6 +1899,22 @@ public final class AgentServer implements AutoCloseable {
             return this;
         }
 
+        /**
+         * 每次执行前挂起，等外部（网页控制台）点头。
+         *
+         * <p>只在已配置 {@link #execPolicy} 时有意义：人审不能替代白名单。
+         */
+        public Config execApprove(boolean execApprove) {
+            this.execApprove = execApprove;
+            return this;
+        }
+
+        /** 等多久没人点就自动拒绝，默认 {@value ApprovalBoard#DEFAULT_TIMEOUT_MS}ms */
+        public Config execApproveTimeoutMs(long execApproveTimeoutMs) {
+            this.execApproveTimeoutMs = execApproveTimeoutMs;
+            return this;
+        }
+
         /** 覆盖默认 system 指令（技能清单仍会追加在后面） */
         public Config system(String system) {
             this.system = system;
@@ -1903,6 +2052,14 @@ public final class AgentServer implements AutoCloseable {
 
         public long execTimeoutMs() {
             return execTimeoutMs;
+        }
+
+        public boolean execApprove() {
+            return execApprove;
+        }
+
+        public long execApproveTimeoutMs() {
+            return execApproveTimeoutMs;
         }
 
         public String system() {

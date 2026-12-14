@@ -140,6 +140,32 @@
   .cursor::after { content: "▌"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
 
+  /* ---------- 执行审批：贴在输入框上方的一条 ---------- */
+  /* 与对话流分开画：待审请求是独立资源，不属于某一轮回答；
+     挂在输入框上还能保证“命令没批之前这一轮不会继续”一眼可见 */
+  /* 与 .turn 同一条列宽并同样居中：对话历史是 max-width 820 居中的，
+     审批卡如果只留左右 16px 的内边距，窗口一宽它就会甩到左边去 */
+  #gate {
+    display: flex; gap: 10px; align-items: flex-start;
+    width: calc(100% - 32px); max-width: 820px; margin: 0 auto 8px; padding: 10px 12px;
+    border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-weak);
+  }
+  #gate[hidden] { display: none; }
+  .gate-main { flex: 1; min-width: 0; }
+  .gate-head { display: flex; align-items: baseline; gap: 8px; }
+  .gate-head strong { font-size: 13px; }
+  #gate-tip { font-size: 11px; color: var(--dim); }
+  #gate-cmd {
+    margin: 6px 0 4px; padding: 6px 8px; font-size: 12.5px; white-space: pre-wrap; word-break: break-all;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  }
+  #gate-meta { font-size: 11px; color: var(--dim); }
+  .gate-actions { display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
+  .gate-actions button { padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+  #gate-allow { border-color: var(--accent); color: var(--accent); }
+  #gate-deny { border-color: var(--line); }
+  #gate-deny:hover:not(:disabled) { border-color: var(--errfg); color: var(--errfg); }
+
   /* ---------- 右栏：工作区文件树 ---------- */
   /* 复用 aside 的底色与宽度，只把分隔线换到左边：这一栏在对话右边 */
   aside.files { width: 264px; flex: 0 0 264px; border-right: none; border-left: 1px solid var(--line); }
@@ -238,6 +264,20 @@
       <button id="files-toggle" type="button" title="显示/隐藏工作区文件树">文件</button>
     </header>
     <div id="log"></div>
+    <div id="gate" hidden>
+      <div class="gate-main">
+        <div class="gate-head">
+          <strong>模型请求执行命令</strong>
+          <span id="gate-tip">确认后才会真的执行，点拒绝它就会收到一条 denied</span>
+        </div>
+        <pre id="gate-cmd"></pre>
+        <div id="gate-meta"></div>
+      </div>
+      <div class="gate-actions">
+        <button id="gate-allow" type="button" title="执行这条命令">允许执行</button>
+        <button id="gate-deny" type="button" title="拒绝：模型会收到 denied">拒绝</button>
+      </div>
+    </div>
     <form id="composer">
       <textarea id="input" rows="1" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
       <button id="stop" type="button" hidden title="打断这一轮：当前这次模型调用/工具执行结束后停下">停止</button>
@@ -289,6 +329,11 @@
   var modalText = document.getElementById('modal-text');
   var modalOk = document.getElementById('modal-ok');
   var modalCancel = document.getElementById('modal-cancel');
+  var gate = document.getElementById('gate');
+  var gateCmd = document.getElementById('gate-cmd');
+  var gateMeta = document.getElementById('gate-meta');
+  var gateAllow = document.getElementById('gate-allow');
+  var gateDeny = document.getElementById('gate-deny');
 
   var KEY = 'cordis.session';
   var session = localStorage.getItem(KEY) || ('web-' + Math.random().toString(36).slice(2, 8));
@@ -862,8 +907,117 @@
         + ' · 写入 ' + h.write + ' · 浏览器 ' + h.browser;
       // 根目录名当作文件树的标题；沙箱根是绝对路径，只要最后一截
       if (h.root) treeRootLabel.textContent = h.root.replace(/\/+$/, '').split('/').pop() || h.root;
+      return h;
     }).catch(function () {
       meta.textContent = '服务未响应';
+      return null;
+    });
+  }
+
+  // ---------- 执行审批 ----------
+
+  // 待审请求是服务端的独立资源，不挂在某一条 SSE 流上：同一轮里连发两条命令、
+  // 或者命令压根不是这个页面触发的，都得能看到。所以是轮询，不是推送。
+  var GATE_PENDING_MS = 900;   // 有人在等：问得勤一点
+  var GATE_IDLE_MS = 2000;
+  var gateItem = null;         // 当前展示的那一条（服务端的 Pending 快照）
+  var gateQueue = 0;           // 待审条数（含正在展示的那条）
+  var gateTimeout = 0;         // 服务端配的超时，用来算还要等多久
+  var gateBase = 0;            // 上一次轮询拿到的已等毫秒数
+  var gateBaseAt = 0;          // 拿到它的本地时刻：两次轮询之间自己走秒
+  var gateTimer = null;
+  var gateSent = false;        // 已点过，等下一次轮询收场
+
+  function gateSec(ms) {
+    return Math.max(0, ms / 1000).toFixed(1) + 's';
+  }
+
+  // 只改文本、不动焦点：审批面板出现时用户可能正打字，抢焦点会吃掉他的回车
+  function renderGate() {
+    if (!gateItem) {
+      gate.hidden = true;
+      return;
+    }
+    var waited = gateBase + (Date.now() - gateBaseAt);
+    gateCmd.textContent = gateItem.command;
+    // 服务端用 "." 表示工作区根（相对路径的常规写法），别把这个点直接摆给人看
+    var where = !gateItem.cwd || gateItem.cwd === '.' ? '工作区根' : gateItem.cwd;
+    var parts = ['程序 ' + gateItem.program, '目录 ' + where];
+    parts.push('已等 ' + gateSec(waited));
+    if (gateTimeout > 0) parts.push('还剩 ' + gateSec(gateTimeout - waited) + ' 自动拒绝');
+    if (gateQueue > 1) parts.push('另有 ' + (gateQueue - 1) + ' 条在排队');
+    if (gateSent) parts.push('已提交，等结果…');
+    gateMeta.textContent = parts.join(' · ');
+    gate.hidden = false;
+  }
+
+  function decide(allow) {
+    if (!gateItem || gateSent) return;
+    gateSent = true;
+    gateAllow.disabled = true;
+    gateDeny.disabled = true;
+    renderGate();
+    fetch('/approvals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: gateItem.id, allow: allow })
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (body) {
+          throw new Error('HTTP ' + res.status + ' ' + body.slice(0, 120));
+        });
+      }
+      return res.json();
+    }).then(function () {
+      // 服务端判完就把这条摘掉了，立刻问一次，不用干等一个周期
+      pollApprovals();
+    }).catch(function (e) {
+      gateSent = false;
+      gateAllow.disabled = false;
+      gateDeny.disabled = false;
+      note('审批没提交成功：' + (e.message || e));
+      pollApprovals();
+    });
+  }
+
+  function pollApprovals() {
+    if (gateTimer) {
+      clearTimeout(gateTimer);
+      gateTimer = null;
+    }
+    fetch('/approvals').then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);   // 没开审批就是 400
+      return res.json();
+    }).then(function (data) {
+      var list = data.pending || [];
+      gateTimeout = data.timeoutMs || 0;
+      if (!list.length) {
+        gateItem = null;
+        gateQueue = 0;
+        gateSent = false;
+        gateAllow.disabled = false;
+        gateDeny.disabled = false;
+        gate.hidden = true;
+        return;
+      }
+      var head = list[0];
+      gateQueue = list.length;
+      if (!gateItem || gateItem.id !== head.id) {
+        gateItem = head;
+        gateSent = false;
+        gateAllow.disabled = false;
+        gateDeny.disabled = false;
+      }
+      // 每次都拿服务端的秒数对齐一次，两次轮询之间由本地时钟补间
+      gateBase = head.waitedMs || 0;
+      gateBaseAt = Date.now();
+      renderGate();
+    }).catch(function () {
+      // 没开审批：这个面板就不该存在，静静收起来，别往对话流里刷错
+      gateItem = null;
+      gate.hidden = true;
+    }).then(function () {
+      gateTimer = setTimeout(pollApprovals, gateItem ? GATE_PENDING_MS : GATE_IDLE_MS);
     });
   }
 
@@ -912,6 +1066,9 @@
 
   stopBtn.addEventListener('click', stopRun);
 
+  gateAllow.addEventListener('click', function () { decide(true); });
+  gateDeny.addEventListener('click', function () { decide(false); });
+
   resetBtn.addEventListener('click', function () {
     if (busy) return;
     confirmDialog({
@@ -946,8 +1103,11 @@
     document.body.classList.remove('files-open');
   });
 
-  // health 先回：文件树标题要用根目录名，所以拿到它之后再画
-  loadHealth().then(loadTree);
+  // health 先回：文件树标题要用根目录名，审批要问它开没开（没开就别轮询了）
+  loadHealth().then(function (h) {
+    loadTree();
+    if (h && h.execApprove === 'web') pollApprovals();
+  });
   loadSessions();
   loadHistory();
   input.focus();

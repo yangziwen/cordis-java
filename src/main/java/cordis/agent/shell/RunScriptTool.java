@@ -177,8 +177,9 @@ final class RunScriptTool implements Tool {
         out.put("error", message == null ? "unknown error" : message);
         out.put("denied", denied);
         if (denied) {
-            out.put("hint", "这个程序不在允许清单里：换一个被允许的执行器，"
-                    + "或请管理者把它加进 --allow-exec");
+            // 两种拒绝都在这里：程序不在白名单，或（开了人审时）审批人点了拒绝/没人在
+            out.put("hint", "这条命令没有被允许：可能程序不在白名单，也可能审批人拒绝了它"
+                    + "或等待超时。看 error 里的原因；不要拿同一个程序反复重试");
         }
         return out.toString();
     }

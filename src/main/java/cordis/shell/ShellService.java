@@ -69,6 +69,9 @@ import cordis.core.Service;
  *       不截断的话一次 {@code cat} 就能把上下文预算打爆。</li>
  * </ul>
  *
+ * <p>另外可选一道<b>人审</b>（{@link ExecApproval}，默认不装）：策略回答
+ * "哪个程序准跑"，人审回答"这一次准不准跑"。两者分开的理由见 {@link ExecApproval}。
+ *
  * <p>仍然<b>不做</b>的事（要么归策略，要么归 OS）：限制可写的路径、限制 CPU /
  * 内存、限制网络。启用这条能力时请把"能跑的程序"和"跑在什么隔离里"一起决定。
  *
@@ -117,6 +120,9 @@ public class ShellService extends Service {
 
     private final CommandPolicy policy;
 
+    /** 人审关口；null 表示不审（只看策略） */
+    private final ExecApproval approval;
+
     private final long defaultTimeoutMs;
 
     private final int defaultMaxOutputBytes;
@@ -129,7 +135,7 @@ public class ShellService extends Service {
     /** 并发闸门：子进程是重资源，超限时排队而不是无限起进程 */
     private final Semaphore slots;
 
-    public ShellService(Context ctx, Path realRoot, CommandPolicy policy,
+    public ShellService(Context ctx, Path realRoot, CommandPolicy policy, ExecApproval approval,
                         long defaultTimeoutMs, int defaultMaxOutputBytes, int maxConcurrent,
                         boolean scriptsOnly, Set<String> extraEnvNames) {
         super(ctx, "shell");
@@ -138,6 +144,7 @@ public class ShellService extends Service {
         }
         this.root = realRoot;
         this.policy = policy == null ? CommandPolicy.denyAll() : policy;
+        this.approval = approval;
         this.defaultTimeoutMs = defaultTimeoutMs <= 0 ? DEFAULT_TIMEOUT_MS : defaultTimeoutMs;
         this.defaultMaxOutputBytes =
                 defaultMaxOutputBytes <= 0 ? DEFAULT_MAX_OUTPUT_BYTES : defaultMaxOutputBytes;
@@ -157,6 +164,11 @@ public class ShellService extends Service {
 
     public CommandPolicy policy() {
         return policy;
+    }
+
+    /** 人审关口；null 表示只看 {@link #policy()} */
+    public ExecApproval approval() {
+        return approval;
     }
 
     /** 异步执行：结果经主循环结算 */
@@ -186,6 +198,11 @@ public class ShellService extends Service {
         // 3. 沙箱：cwd 与脚本文件都必须落在工作区内
         Path cwd = resolveCwd(request.cwd);
         List<String> argv = resolveScriptsOnly(request, cwd);
+
+        // 4. 人审：放在沙箱解析之后——审批人看到的是解析完的绝对脚本路径与
+        //    真实 cwd，而不是一句“python3 a.py”让他去猜 a.py 到底是哪个文件。
+        //    也放在取并发槽之前：等人不能占着子进程名额
+        requestApproval(request, argv, cwd);
 
         long timeoutMs = request.timeoutMs > 0 ? request.timeoutMs : defaultTimeoutMs;
         int maxOutput = request.maxOutputBytes > 0 ? request.maxOutputBytes : defaultMaxOutputBytes;
@@ -284,6 +301,28 @@ public class ShellService extends Service {
                     + "例如 workspace/hello.py；不接受 -c 这类内联代码）");
         }
         return Collections.unmodifiableList(resolved);
+    }
+
+    /**
+     * 过一遍人审。装配方可以借这个钩子把"要不要跑"交给一个人（例如网页
+     * 控制台上的允许/拒绝），并且看到的是<b>解析后</b>的命令：脚本是绝对
+     * 路径，cwd 相对工作区根。
+     */
+    private void requestApproval(ExecRequest request, List<String> argv, Path cwd) {
+        if (approval == null) {
+            return;
+        }
+        ExecRequest reviewed = new ExecRequest(argv, displayCwd(cwd),
+                request.timeoutMs, request.maxOutputBytes);
+        if (!approval.approve(reviewed)) {
+            throw new ExecDeniedException("command not approved: " + reviewed.commandLine()
+                    + "（" + approval.describe() + "）");
+        }
+    }
+
+    /** 相对工作区根展示 cwd（根用空串），与 {@link ExecRequest#cwd} 的约定一致 */
+    private String displayCwd(Path cwd) {
+        return root.relativize(cwd).toString();
     }
 
     // ---------- 执行 ----------

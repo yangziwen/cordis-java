@@ -490,6 +490,7 @@ export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1
 | `--browser-headful` | 无头模式 | 以有界面模式启动，便于观察 |
 | `--allow-exec <prog>` | 无 | 允许模型执行的本机程序名，可重复（`/usr/bin/python3` 会被归一成 `python3`；不接受 `*`）。未配置时不装配 `run_script` |
 | `--exec-timeout` | 60000 | 单次执行超时；到点先 TERM 再 KILL，按 ppid 从叶子到根清理整棵树 |
+| `--exec-approve` | 关闭 | 命令执行前挂在网页控制台上等人确认（默认 120s 无回应即拒绝）。只在白名单内部生效，必须搭配至少一个 `--allow-exec`；绑非回环地址时 banner 会告警 |
 | `--max-steps` | 32 | 单次对话的模型轮数上限；打满后**强制收尾**——不带工具清单再问一次出总结，`stopReason` 仍为 `MAX_STEPS` |
 | `--debug` | 关闭 | 观测模式：SSE 推 `stats` 帧（每次模型调用的历史文本量，按 system/user/assistant/tool 分桶，字符口径），`final` 帧与一次性 JSON 附 `requestCharsByStep`（逐次增长曲线）与 `finalRequestChars`（末次请求 = 历史 + system） |
 | `--max-steps` `--model` `--base-url` | — | 见 `--help` |
@@ -548,7 +549,7 @@ debug = false
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 网页控制台（单文件 HTML，与 API 同源；classpath 资源 `web/index.html`） |
-| GET | `/health` | 模型、记忆文件（`memory` 字段）、可见工具、技能数、写入策略、会话数、`http`/`httpScope`、`browser`/`browserScope`/`browserPages` |
+| GET | `/health` | 模型、记忆文件（`memory` 字段）、可见工具、技能数、写入策略、会话数、`http`/`httpScope`、`browser`/`browserScope`/`browserPages`、`exec`/`execScope`/`execAllow`/`execTree`/`execApprove`（人审开着时另有 `execApproveTimeoutMs`、`execPending`） |
 | POST | `/chat` | `{"session":"可选","message":"...","stream":false}` → `{"session","answer","stopReason","steps","toolCalls","elapsedMs","events"}` |
 | POST | `/chat` | 加 `"stream":true` 或 `Accept: text/event-stream` → 逐帧 `data: {"type":...}` |
 | POST | `/reset` | `{"session":"..."}` 删除该会话的库内历史与内存缓存 |
@@ -558,6 +559,8 @@ debug = false
 | GET | `/vendor/marked.umd.js` | 页面依赖的第三方静态资源；白名单（不参与拼 classpath 路径），`Content-Type` 与一天缓存由服务端给 |
 | GET | `/files?path=素材` | → `{"path","entries":[{"name","type":"dir|file","sizeBytes"}]}` 列一层目录（不递归），`path` 省略即工作区根；走同一套沙箱，越界与不存在都回 400 |
 | POST | `/reveal` | `{"path":"素材/产品说明.md"}` → `{"path","target","opened":true}` 让系统文件管理器打开它所在的目录（访达 `open -R` 选中）；越界 400、不存在 404、没有图形界面 500 |
+| GET | `/approvals` | 待审命令：`{"timeoutMs","pending":[{"id","program","command","cwd","requestedAt","waitedMs","argv"}]}`；未开 `--exec-approve` 时回 400（端点存在但明确告诉你没人会批） |
+| POST | `/approvals` | `{"id":"...","allow":true}`（`allow` 为 false 即拒绝） → `{"ok","id","allow"}`；id 未知或已判过回 404 |
 
 SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（仅 `--debug`，每次模型调用前的历史文本量）、`tool_start`、`tool`（工具结果）、`final`、`error`。`final` 的 `stopReason` 有三个值：`ANSWERED`、`MAX_STEPS`、`CANCELLED`（被 `/stop` 打断，`answer` 为空）。
 
@@ -627,6 +630,11 @@ SSE 帧类型：`step`（进入第 n 轮，带当前工具快照）、`stats`（
 - **字数观测**只有服务端开了 `--debug` 才出现：每次模型调用前的一行 `↳ 请求 1,234 字符历史 + system 320：
   user 18 · assistant 900 · tool 133 · 4 条`，页脚额外给出「单次请求峰值」。没开 `--debug` 时服务端不发
   `stats` 帧，这些行连同峰值自然消失——页面不额外做开关，跟着服务端走。
+- **命令审批**只有服务端开了 `--exec-approve` 才出现：输入框上方弹出一条卡片，给出**解析后**的完整命令行、
+  程序名、cwd、已等秒数与超时倒计时，两个按钮「允许执行 / 拒绝」。它不挂在对话流里，而是一个独立资源
+  （`GET /approvals` 轮询，有待审时 900ms、空闲 2s），因为一笔审批不属于某一条 SSE 流：同一轮里连发两条命令、
+  或者命令压根不是这个页面发起的，都得看得见。点完按钮立刻重新拉一次，不等下一个轮次；只改文本不抢焦点——
+  面板出现时用户可能正在输入框里打字。`/health` 的 `execApprove` 不是 `web` 时页面根本不轮询。
 
 顶部「＋ 新会话」生成一个新的 `web-xxxxxx` id 并清屏；点列表里的任一会话切换过去；每项右侧的 `×`
 （悬停或键盘聚焦时出现，触屏下常显）删掉该会话的全部历史，删的若是当前会话会自动换成一个新 id；
@@ -729,11 +737,14 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 | HTTP 出网 | 不装配工具 | `--allow-host` / `HttpTools` 的 `policy` |
 | 浏览器导航 | 不装配工具；装配后仍为 deny-all | `--enable-browser` + `--allow-host` |
 | 执行本机进程 | 不装配工具 | `--allow-exec <program>` / `ShellTools` 的 `policy` |
+| 命令人审 | 不审（只看白名单） | `--exec-approve`：每条命令执行前挂在网页控制台等人表态 |
 | 浏览本机文件 | 始终拒绝 | `file://` / `data:` 直接拒绝 |
 
 设计取舍：**允许模型自行构造 URL 等同于授予内网访问能力**，因此网络能力默认不存在，而非存在但受限。四道关口（fs / http / browser / shell）相互独立，可按需单独启用。
 
 命令执行是唯一能写到工作区**之外**的关口，所以它的默认值最严：不装配即不存在；装配后仍只准跑白名单里的程序、只准跑工作区内的脚本文件，并清空环境变量（只继承 `PATH`/`HOME`/`LANG` 等）——默认继承会把网关地址与 appId 一并交给模型。
+
+白名单管的是“哪些程序可能被跑”，它答不了“这一次该不该跑”——脚本内容每次不同，同一句 `python3 tools/x.py` 昨天无害、今天可能在扫凭证。所以还有第二道：`--exec-approve` 把每一条命令先挂在网页控制台上，等人点“允许执行”。审的是**解析后**的命令（绝对脚本路径 + 相对工作区的 cwd），而且这道卡在沙箱判定之后、取并发槽之前——等人不能占着子进程名额。没人表态超时即拒（默认 120s，`ApprovalBoard.DEFAULT_TIMEOUT_MS`），`close()` 会立刻叫醒等待中的请求。绑非回环地址时启动 banner 会告警：人审一旦能远程点，等于把执行权交给网内所有人。
 
 ---
 
@@ -764,7 +775,7 @@ done
 | `FsAgentDemo` | 沙箱/审批/大小上限 + 真实模型「读取 → 修改 → 再读取」（section 3 在缺少 `CORDIS_JAVA_APP_ID` 时自动跳过） |
 | `SkillAgentDemo` | 扫描、清单、窗口续读 + 「清单 → 选择 → 加载正文 → 读资源」（section 3 同样自动跳过） |
 | `ShellDemo` | 命令执行的底线：argv 不经 shell、禁内联代码、只跑工作区脚本、cwd 沙箱、环境变量清洗、超时杀树、输出截断、主循环 fail-fast（31 条） |
-| `AgentServerDemo` | `/health` 三态、流式与双会话并发的事件隔离、浏览器工具装配四态（5+3+4 条）、命令执行四态（默认不装 / 白名单装 / 策略拒绝 / 禁内联代码） |
+| `AgentServerDemo` | `/health` 三态、流式与双会话并发的事件隔离、浏览器工具装配四态（5+3+4 条）、命令执行四态（默认不装 / 白名单装 / 策略拒绝 / 禁内联代码）、人审四态（未开 / 待审可见 / 允许后真跑 / 拒绝与超时都回 `denied`） |
 | `HttpToolDemo` | 13 条断言，覆盖白名单、`*` 全开、重定向逐跳、截断、二进制、POST 回显、热插拔 |
 | `BrowserToolDemo` | 13 条断言，覆盖本地表单页 open→ref→type→click→读取 JS 执行结果、异步等待、截图、`file://` 与白名单拒绝、多页隔离 |
 | `OpenAiAgentDemo` | 真实模型（需 `CORDIS_JAVA_APP_ID`）：多步 loop、流式与非流式结果一致性校验 |
