@@ -118,6 +118,7 @@ local.properties
 
 .agent-cli-session
 agent-workspace/
+agent-ws/
 
 # VuePress docs
 docs/node_modules/

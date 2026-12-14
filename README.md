@@ -120,6 +120,30 @@ export CORDIS_JAVA_MAX_TOKENS=8192                      # 可选，单次输出�
 
 客户端也可以不启动——服务起来后直接用浏览器打开 `http://127.0.0.1:8787/`，就是同一个 agent 的网页控制台
 （页面由服务自身提供，无前端构建、无 CORS；详见「网页控制台」）。
+
+### 3. Docker 镜像（CDP-only，不带 node / Playwright）
+
+仓库根目录的 [Dockerfile](Dockerfile) 只装 `eclipse-temurin:8-jre-jammy` + 官方 Chrome stable + fat jar，
+浏览器只走 `--enable-cdp`（纯 CDP 引擎），不装 node、不带 `driver-bundle`、不跑 `install-browser-deps.sh`。
+压缩后约 280–310 MB（Chrome deb ~145 + JRE ~85 + jar 14 + 系统依赖）。
+
+```bash
+docker build -t cordis-java:cdp .
+
+# 默认参数已内置：server --port 8787 --root /data --bind 0.0.0.0 --enable-cdp（未给 --allow-host → 导航全拒）
+docker run --rm -p 8787:8787 \
+  -e CORDIS_JAVA_APP_ID=<api-key> -e CORDIS_JAVA_BASE_URL=https://api.openai.com/v1 \
+  -v "$PWD/agent-ws:/data" cordis-java:cdp
+
+# 要放行主机/出网就完整追加参数（覆盖默认 CMD）
+docker run --rm -p 8787:8787 -e CORDIS_JAVA_APP_ID=... -e CORDIS_JAVA_BASE_URL=... \
+  -v "$PWD/agent-ws:/data" cordis-java:cdp \
+    server --port 8787 --root /data --bind 0.0.0.0 --enable-cdp --allow-host '*.example.com' --enable-http
+```
+
+注意事项：进程以非 root（uid 10001）运行，挂载目录需该 uid 可写或加 `-u "$(id -u):$(id -g)"`；
+中文页面截图需把 Dockerfile 里的 `fonts-liberation` 换成 `fonts-noto-cjk`（体积 +~100 MB）；
+控制台无鉴权，`--bind 0.0.0.0` 只适合本机或可信内网映射端口。`.dockerignore` 已把 `target/`、`docs/`、`skills/`、`agent-workspace/` 等排除在构建上下文外。
 <img width="2728" height="1796" alt="image" src="https://github.com/user-attachments/assets/9a6cb5f9-9571-4a9c-a559-6f48878aab65" />
 
 ---

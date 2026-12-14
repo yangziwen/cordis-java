@@ -1,0 +1,21 @@
+# 构建上下文只需要 pom.xml 与 src/（Dockerfile 自己会被 build 读走，不依赖上下文里的别的东西）
+.git
+.gitignore
+.gitattributes
+.catpaw
+.agent-cli-session
+.vscode
+.idea
+.settings
+.classpath
+.project
+.DS_Store
+*.iml
+target/
+agent-workspace/
+screenshots/
+docs/
+skills/
+scripts/
+cordis.config
+*.md
