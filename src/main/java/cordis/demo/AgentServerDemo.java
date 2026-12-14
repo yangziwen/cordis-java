@@ -75,6 +75,7 @@ public final class AgentServerDemo {
             failures = runSelftest(server.port());
             failures += runHttpSelftest(root);
             failures += runBrowserSelftest(root);
+            failures += runExecSelftest(root);
         } finally {
             server.close();
         }
@@ -350,6 +351,91 @@ public final class AgentServerDemo {
             }
         } finally {
             deny.close();
+        }
+        return failures;
+    }
+
+    /**
+     * 命令执行在<b>正式装配</b>（{@code AgentServer.start()}）下的可见性与
+     * 可控性：默认不挂（不装 shell 服务 = 模型连 function 定义都看不到）；
+     * 给了 {@code --allow-exec} 之后才出现 {@code run_script}，且真能跑通一个
+     * 工作区内的脚本。
+     *
+     * <p>另外两条断言盖的是"失败也是数据"：白名单外的解释器与内联代码都
+     * 不能把 tool_call 变成框架异常——模型得看得见原因才能换条路走。
+     */
+    private static int runExecSelftest(Path root) throws Exception {
+        int failures = 0;
+
+        AgentServer plain = new AgentServer(selftestConfig(root.resolve("no-exec"))).start();
+        try {
+            JsonNode health = call("http://127.0.0.1:" + plain.port() + "/health", "GET", null);
+            boolean disabledOk = "disabled".equals(health.path("exec").asText())
+                    && !toolList(health).contains("run_script");
+            System.out.println("   " + (disabledOk ? "[PASS]" : "[FAIL]")
+                    + " 未配置 --allow-exec → exec=" + health.path("exec").asText()
+                    + ", " + health.path("tools").size() + " tools");
+            if (!disabledOk) {
+                failures++;
+            }
+        } finally {
+            plain.close();
+        }
+
+        Path workspace = root.resolve("with-exec");
+        AgentServer server = new AgentServer(selftestConfig(workspace).allowExec("sh")).start();
+        try {
+            JsonNode health = call("http://127.0.0.1:" + server.port() + "/health", "GET", null);
+            boolean enabledOk = "enabled".equals(health.path("exec").asText())
+                    && "allowlist".equals(health.path("execScope").asText())
+                    && "sh".equals(health.path("execAllow").path(0).asText())
+                    && health.has("execTree")
+                    && toolList(health).contains("run_script");
+            System.out.println("   " + (enabledOk ? "[PASS]" : "[FAIL]")
+                    + " --allow-exec sh → exec=" + health.path("exec").asText()
+                    + ", allow=" + health.path("execAllow")
+                    + ", tree=" + health.path("execTree").asBoolean());
+            if (!enabledOk) {
+                failures++;
+            }
+
+            // 端到端：脚本由模型那样"先写进工作区"，再交给 run_script
+            Files.write(workspace.resolve("hello.sh"),
+                    "echo run-script-ok\n".getBytes(StandardCharsets.UTF_8));
+            Tool runScript = findTool(server.context().get("agent.tools"), "run_script");
+            JsonNode ran = JSON.readTree(runScript.run("{\"script\":\"hello.sh\"}"));
+            boolean runOk = ran.path("succeeded").asBoolean()
+                    && ran.path("stdout").asText().contains("run-script-ok");
+            System.out.println("   " + (runOk ? "[PASS]" : "[FAIL]")
+                    + " run_script hello.sh → exit=" + ran.path("exitCode").asInt()
+                    + ", stdout=" + ran.path("stdout").asText().trim());
+            if (!runOk) {
+                failures++;
+            }
+
+            // 白名单外的解释器：策略拒绝，但必须以 JSON 回填而不是抛异常
+            JsonNode denied = JSON.readTree(runScript.run(
+                    "{\"script\":\"hello.sh\",\"interpreter\":\"python3\"}"));
+            boolean deniedOk = denied.path("denied").asBoolean()
+                    && denied.path("error").asText().contains("denied by policy");
+            System.out.println("   " + (deniedOk ? "[PASS]" : "[FAIL]")
+                    + " interpreter=python3 → denied=" + denied.path("denied").asBoolean());
+            if (!deniedOk) {
+                failures++;
+            }
+
+            // 内联代码：能力层的底线，跟策略无关（denied=false，但同样不许跑）
+            JsonNode inline = JSON.readTree(runScript.run(
+                    "{\"script\":\"-c\",\"args\":[\"echo hi\"]}"));
+            boolean inlineOk = !inline.path("denied").asBoolean()
+                    && inline.path("error").asText().contains("inline code");
+            System.out.println("   " + (inlineOk ? "[PASS]" : "[FAIL]")
+                    + " script=-c → error=" + inline.path("error").asText());
+            if (!inlineOk) {
+                failures++;
+            }
+        } finally {
+            server.close();
         }
         return failures;
     }

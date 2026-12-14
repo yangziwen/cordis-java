@@ -46,9 +46,10 @@
 | HTTP / SSE | OkHttp `enqueue` 桥接 Promise；增量 SSE 解析；重定向逐跳白名单校验 |
 | 技能 | 目录扫描 → 清单注入 system prompt、正文按窗口续读（控制 token 占用） |
 | 无头浏览器 | Playwright 1.65 + 无障碍树 `[ref=eN]` + `getByRef`，模型无需编写 CSS 选择器 |
+| 命令执行 | argv 数组不经 shell、只跑工作区内脚本、环境变量清洗、超时递归杀进程树、输出硬截断 |
 | Agent loop | 多轮工具调用、工具并发池、工具热插拔、可取消、事件流 |
 | 记忆 | SQLite 持久化、`seq` 数据库侧原子分配、轮次事务、残缺配对自修复 |
-| 服务化 | `AgentServer`（HTTP + SSE）+ `AgentCli`（控制台客户端）；默认只读、不开放网络、不启用浏览器 |
+| 服务化 | `AgentServer`（HTTP + SSE）+ `AgentCli`（控制台客户端）；默认只读、不开放网络、不启用浏览器、不执行命令 |
 
 ---
 
@@ -158,11 +159,12 @@ graph TD
 | `cordis.fs` | 能力 | `FileSystemService` `FileSystemPlugin` `PathScope` `ApprovalGate` |
 | `cordis.skill` | 能力 | `SkillService` `SkillPlugin` `Skill` |
 | `cordis.browser` | 能力 | `BrowserService` `BrowserPlugin` `PageSnapshot` |
+| `cordis.shell` | 能力 | `ShellService` `ShellPlugin` `ExecRequest` `ExecResult` `CommandPolicy` |
 | `cordis.agent` | 编排 | `AgentService` `ToolService` `SessionService` `MemoryService` + 插件与套装（`kit`） |
 | `cordis.agent.llm` | wire | `OpenAiLlmClient` |
-| `cordis.agent.fs / http / browser / skill` | 适配 | 各工具类 + `*Tools` 组件 |
+| `cordis.agent.fs / http / browser / skill / shell` | 适配 | 各工具类 + `*Tools` 组件 |
 | `cordis.app` | 应用 | `AgentServer` `AgentCli` `WorkspaceInitializer` |
-| `cordis.demo` | 验证 | 14 个可执行 demo，见 [验证与回归](#验证与回归) |
+| `cordis.demo` | 验证 | 15 个可执行 demo，见 [验证与回归](#验证与回归) |
 
 ---
 
@@ -360,6 +362,29 @@ browser.closeSync(snap.pageId);
 
 ---
 
+### 命令执行（shell）
+
+```java
+ShellService shell = root.get("shell");
+ExecResult r = shell.runSync(ExecRequest.of("python3", "tools/check.py").cwd("tools"));
+// r.exitCode / r.stdout / r.stderr / r.timedOut / r.truncated / r.elapsedMs
+```
+
+形状由一个判断定下来：**argv 数组，不是命令行字符串**。给字符串，执行时要么交给 shell 解释（`;`、`|`、`$()` 全部生效），要么自己拼（拼错就是注入）；数组让「程序」与「参数」在类型层面就分开，中间没有 shell 可以解释任何字符。
+
+| 决策 | 依据 |
+|---|---|
+| 只跑脚本文件（`scriptsOnly` 默认开），`-c/--eval/--exec` 一律拒 | 脚本是可读、可 diff、可重跑、可回滚的工件；把代码塞进命令行的调用，人审时看不见 |
+| cwd 与脚本都必须落在工作区内 | 词法 + `toRealPath` 两步校验，与 `PathScope` 同一套；`/tmp → /private/tmp` 这类系统软链不会被误判成逃逸 |
+| 清空环境变量后只回填白名单 | 默认继承会把 `CORDIS_JAVA_APP_ID` 与网关地址交给模型，一句 `env` 就能读走 |
+| 超时按 ppid 递归杀整棵树，先叶子后根 | 只杀直接子进程时，`sh` 拉起的 `python3` 会活下来继续写文件；先杀父则孙进程被 init 接管，ppid 一变再也找不到 |
+| 两路输出各自封顶、并发读 | 只读一路会让子进程卡死在 write 上；不封顶则一次 `cat` 打爆上下文预算 |
+| 并发闸门用 `Semaphore` | 子进程是重资源，超限应排队，而不是无限起进程 |
+
+杀整棵树依赖 `ProcessHandle`（JDK 9+）或可执行的 `/bin/ps`（JDK 8）。两者都没有时降级为只杀直接子进程，并在日志与 `/health` 的 `execTree` 里写明——**宁可不撒谎**：某些沙箱（例如 macOS 上 setuid 的 `/bin/ps`）会直接拒绝执行，这件事必须能被运维看到。
+
+---
+
 ## Agent 层
 
 ### AgentService：loop 本体
@@ -423,6 +448,7 @@ SSE 的 `delta.tool_calls` 分片先经 `ToolCallAggregator` 归并为完整 `To
 | `list_dir` `read_file` `write_file` `edit_file` `delete_file` `grep` | `agent.fs` | `filesystem` | 沙箱内读写、按行读、精确替换、删除（不递归）、正则搜索 |
 | `http_get` `http_post` | `agent.http` | `http` | 过白名单的 HTTP 调用，重定向逐跳校验 |
 | `browser_open` `browser_snapshot` `browser_click` `browser_type` `browser_press` `browser_wait` `browser_screenshot` `browser_close` | `agent.browser` | `browser` | 打开页面、取快照、按 `ref` 点击/输入/按键、等待、截图、关页 |
+| `run_script` | `agent.shell` | `shell` | 在工作区内执行已落盘的脚本（argv 逐个传递、不经过 shell；`-c` 类内联代码直接拒；超时清理整棵进程树；输出截断） |
 | `use_skill` | `agent.skill` | `skills` | 按名字加载技能正文（清单由 `SystemProvider` 拼进 system） |
 
 装配模式统一：
@@ -462,6 +488,8 @@ export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1
 | `--enable-browser` | 关闭 | 装配 8 个 `browser_*` 工具；导航策略复用 `--allow-host` |
 | `--browser-channel` | `chrome` | 使用系统 Chrome；置空则使用 Playwright 自带二进制 |
 | `--browser-headful` | 无头模式 | 以有界面模式启动，便于观察 |
+| `--allow-exec <prog>` | 无 | 允许模型执行的本机程序名，可重复（`/usr/bin/python3` 会被归一成 `python3`；不接受 `*`）。未配置时不装配 `run_script` |
+| `--exec-timeout` | 60000 | 单次执行超时；到点先 TERM 再 KILL，按 ppid 从叶子到根清理整棵树 |
 | `--max-steps` | 32 | 单次对话的模型轮数上限；打满后**强制收尾**——不带工具清单再问一次出总结，`stopReason` 仍为 `MAX_STEPS` |
 | `--debug` | 关闭 | 观测模式：SSE 推 `stats` 帧（每次模型调用的历史文本量，按 system/user/assistant/tool 分桶，字符口径），`final` 帧与一次性 JSON 附 `requestCharsByStep`（逐次增长曲线）与 `finalRequestChars`（末次请求 = 历史 + system） |
 | `--max-steps` `--model` `--base-url` | — | 见 `--help` |
@@ -700,9 +728,12 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 | 文件读取范围 | 工作区沙箱 | `FileSystemPlugin` 的 `root` |
 | HTTP 出网 | 不装配工具 | `--allow-host` / `HttpTools` 的 `policy` |
 | 浏览器导航 | 不装配工具；装配后仍为 deny-all | `--enable-browser` + `--allow-host` |
+| 执行本机进程 | 不装配工具 | `--allow-exec <program>` / `ShellTools` 的 `policy` |
 | 浏览本机文件 | 始终拒绝 | `file://` / `data:` 直接拒绝 |
 
-设计取舍：**允许模型自行构造 URL 等同于授予内网访问能力**，因此网络能力默认不存在，而非存在但受限。三道关口（fs / http / browser）相互独立，可按需单独启用。
+设计取舍：**允许模型自行构造 URL 等同于授予内网访问能力**，因此网络能力默认不存在，而非存在但受限。四道关口（fs / http / browser / shell）相互独立，可按需单独启用。
+
+命令执行是唯一能写到工作区**之外**的关口，所以它的默认值最严：不装配即不存在；装配后仍只准跑白名单里的程序、只准跑工作区内的脚本文件，并清空环境变量（只继承 `PATH`/`HOME`/`LANG` 等）——默认继承会把网关地址与 appId 一并交给模型。
 
 ---
 
@@ -712,7 +743,8 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 
 ```bash
 for d in LifecycleDemo TenantDemo HttpDemo SqliteDemo SseDemo AgentDemo MemoryDemo \
-         AgentHardeningDemo FsAgentDemo SkillAgentDemo AgentServerDemo HttpToolDemo BrowserToolDemo; do
+         AgentHardeningDemo FsAgentDemo SkillAgentDemo ShellDemo AgentServerDemo HttpToolDemo \
+         BrowserToolDemo; do
   java -cp target/cordis-java.jar cordis.demo.$d > /dev/null 2>&1 && echo "$d ok" || echo "$d FAILED"
 done
 ```
@@ -731,7 +763,8 @@ done
 | `AgentHardeningDemo` | 工具异常回填合法 JSON、轮次事务、残缺配对自修复 |
 | `FsAgentDemo` | 沙箱/审批/大小上限 + 真实模型「读取 → 修改 → 再读取」（section 3 在缺少 `CORDIS_JAVA_APP_ID` 时自动跳过） |
 | `SkillAgentDemo` | 扫描、清单、窗口续读 + 「清单 → 选择 → 加载正文 → 读资源」（section 3 同样自动跳过） |
-| `AgentServerDemo` | `/health` 三态、流式与双会话并发的事件隔离、浏览器工具装配四态（5+3+4 条） |
+| `ShellDemo` | 命令执行的底线：argv 不经 shell、禁内联代码、只跑工作区脚本、cwd 沙箱、环境变量清洗、超时杀树、输出截断、主循环 fail-fast（31 条） |
+| `AgentServerDemo` | `/health` 三态、流式与双会话并发的事件隔离、浏览器工具装配四态（5+3+4 条）、命令执行四态（默认不装 / 白名单装 / 策略拒绝 / 禁内联代码） |
 | `HttpToolDemo` | 13 条断言，覆盖白名单、`*` 全开、重定向逐跳、截断、二进制、POST 回显、热插拔 |
 | `BrowserToolDemo` | 13 条断言，覆盖本地表单页 open→ref→type→click→读取 JS 执行结果、异步等待、截图、`file://` 与白名单拒绝、多页隔离 |
 | `OpenAiAgentDemo` | 真实模型（需 `CORDIS_JAVA_APP_ID`）：多步 loop、流式与非流式结果一致性校验 |

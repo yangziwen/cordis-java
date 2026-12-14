@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +45,7 @@ import cordis.agent.SessionInfo;
 import cordis.agent.SessionService;
 import cordis.agent.kit.AgentKitPlugin;
 import cordis.agent.kit.HttpKitPlugin;
+import cordis.agent.kit.ShellKitPlugin;
 import cordis.agent.SystemProvider;
 import cordis.agent.Tool;
 import cordis.agent.ToolComponent;
@@ -62,6 +64,8 @@ import cordis.fs.FileSystemService;
 import cordis.http.HttpAccessPolicy;
 import cordis.skill.SkillPlugin;
 import cordis.skill.SkillService;
+import cordis.shell.CommandPolicy;
+import cordis.shell.ShellService;
 import cordis.sqlite.SqlitePlugin;
 import cordis.util.Maps;
 
@@ -134,6 +138,21 @@ import cordis.util.Maps;
  *
  * <p>没给 {@code --allow-host} 时浏览器策略是 deny-all：工具在，但任何导航都被拒——
  * {@code /health} 的 {@code browserScope} 会写 {@code deny-all}，banner 也会点明。
+ *
+ * <h3>命令执行</h3>
+ *
+ * <p>这是本服务里唯一能写到工作区<b>之外</b>的能力，所以同样<b>默认不装</b>：
+ * 只有 {@code --allow-exec <program>}（可重复）把程序名加进白名单，才挂上
+ * {@code run_script}。模型必须先 {@code write_file} 把脚本写进工作区再执行它——
+ * 脚本因此是一个可读、可 diff 的工件；{@code -c} 这类内联代码在能力层就被拒，
+ * 白名单里的名字只决定"哪个程序准跑"，argv 逐个传递不经过 shell。
+ *
+ * <p>超时默认 {@code --exec-timeout}（60s）：到点会把<b>整棵进程树</b>清理
+ * （先叶子后根，TERM 再 KILL），否则 {@code sh} 拉起的 {@code python3} 会活下来
+ * 继续写文件。{@code /health} 的 {@code exec} / {@code execScope} / {@code execTree}
+ * 分别说明"装没装 / 白名单还是全开 / 能不能杀整棵树"。注意杀树依赖
+ * {@code ProcessHandle}（JDK 9+）或可执行的 {@code ps}，两者都没有时
+ * {@code execTree=false}，超时只能杀掉直接子进程。
  *
  * <h3>有意保留的边界</h3>
  *
@@ -298,6 +317,14 @@ public final class AgentServer implements AutoCloseable {
                     Maps.of("policy", config.httpAccess(),
                             "timeoutMs", config.httpTimeoutMs(),
                             "maxResponseBytes", config.httpMaxResponseBytes()))
+                    .await().join());
+            // 命令执行：policy 为空时 kit 自己空转——模型看不到 run_script。
+            // 沙箱边界就是工作区根，与 fs 工具同一个目录
+            fibers.add(ctx.registry.use(ShellKitPlugin.INSTANCE,
+                    Maps.of("root", root.toString(),
+                            "policy", config.execPolicy(),
+                            "interpreter", config.execInterpreter(),
+                            "timeoutMs", config.execTimeoutMs()))
                     .await().join());
             // 浏览器要真的渲染任意站点、执行页面脚本，所以同样只在显式开关下装；
             // 导航闸门与 http 工具共用 --allow-host，一套白名单管两种出网方式
@@ -539,6 +566,18 @@ public final class AgentServer implements AutoCloseable {
                 body.put("browserScope", config.browserDenyAll() ? "deny-all"
                         : (browserPolicy.open() ? "all" : "allowlist"));
                 body.put("browserPages", browser.pageCount());
+            }
+            ShellService shell = ctx == null ? null : ctx.get("shell");
+            body.put("exec", shell == null ? "disabled" : "enabled");
+            if (shell != null) {
+                body.put("execScope", shell.policy().open() ? "all" : "allowlist");
+                // 杀不杀得动整棵进程树是运行环境决定的（JDK 8 + ps 不可用就杀不到），
+                // 运维排查"为什么超时后还有子进程在跑"时第一眼就该看到这个
+                body.put("execTree", shell.canKillProcessTree());
+                ArrayNode allow = body.putArray("execAllow");
+                for (String program : config.execAllowlist()) {
+                    allow.add(program);
+                }
             }
             ArrayNode names = body.putArray("tools");
             for (Tool tool : visibleTools()) {
@@ -1343,6 +1382,19 @@ public final class AgentServer implements AutoCloseable {
         } else {
             System.out.println("[agent-server] browser tools: off (用 --enable-browser 启用)");
         }
+        CommandPolicy execPolicy = server.config.execPolicy();
+        if (execPolicy == null) {
+            System.out.println("[agent-server] exec: off (用 --allow-exec <program> 放行后启用"
+                    + " run_script——它能在工作区内跑脚本，是本服务唯一能写到工作区外的能力)");
+        } else {
+            ShellService shell = server.context() == null ? null : server.context().get("shell");
+            String tree = shell == null || !shell.canKillProcessTree()
+                    ? "；⚠ 无法清理整棵进程树（超时只杀直接子进程）" : "";
+            System.out.println("[agent-server] exec: on (allowlist="
+                    + server.config.execAllowlist() + ", 默认解释器="
+                    + server.config.execInterpreter() + ", timeout="
+                    + server.config.execTimeoutMs() + "ms" + tree + ")");
+        }
         if (server.skillCount() == 0) {
             System.out.println("[agent-server] 提示：把技能放到 "
                     + server.config.root().toAbsolutePath().resolve("skills")
@@ -1394,6 +1446,10 @@ public final class AgentServer implements AutoCloseable {
         System.out.println("  --browser-channel <name>  用系统安装的浏览器（默认 chrome；"
                 + "'' = 用 Playwright 自带二进制）");
         System.out.println("  --browser-headful  有界面启动浏览器（便于看一眼它到底在干什么，默认无头）");
+        System.out.println("  --allow-exec <prog>  允许模型执行的本机程序，可重复（如 python3、sh、node）；"
+                + "不写则不装配 run_script。脚本必须先写进工作区再执行，argv 不经过 shell");
+        System.out.println("  --exec-timeout <ms>  单次执行超时，默认 "
+                + ShellService.DEFAULT_TIMEOUT_MS + "（超时会清理整棵进程树）");
         System.out.println("  --help            显示本帮助");
         System.out.println();
         System.out.println("凭证只从环境变量读：" + ENV_APP_ID + " / " + ENV_BASE_URL
@@ -1447,6 +1503,17 @@ public final class AgentServer implements AutoCloseable {
 
         private int browserTimeoutMs = 20000;
 
+        /** 命令执行策略；null 表示不装配 run_script（默认） */
+        private CommandPolicy execPolicy;
+
+        /** 白名单里的程序名：只用于 /health、banner 与默认解释器 */
+        private final List<String> execAllow = new ArrayList<String>();
+
+        /** 模型没写 interpreter 时用的默认解释器；null 表示取 {@link #execAllow} 第一个 */
+        private String execInterpreter;
+
+        private long execTimeoutMs = ShellService.DEFAULT_TIMEOUT_MS;
+
         private String system;
 
         private LlmClient llm;
@@ -1469,6 +1536,7 @@ public final class AgentServer implements AutoCloseable {
             String maxTokens = env(ENV_MAX_TOKENS, null);
             config.maxTokens = maxTokens == null ? 0 : number(ENV_MAX_TOKENS, maxTokens);
             final List<String> allowedHosts = new ArrayList<String>();
+            final List<String> allowedPrograms = new ArrayList<String>();
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
                 if ("--help".equals(arg) || "-h".equals(arg)) {
@@ -1485,6 +1553,10 @@ public final class AgentServer implements AutoCloseable {
                     config.browserChannel = value(args, ++i, arg);
                 } else if ("--browser-headful".equals(arg)) {
                     config.browserHeadless = false;
+                } else if ("--allow-exec".equals(arg)) {
+                    allowedPrograms.add(program(value(args, ++i, arg)));
+                } else if ("--exec-timeout".equals(arg)) {
+                    config.execTimeoutMs = number(arg, value(args, ++i, arg));
                 } else if ("--port".equals(arg)) {
                     config.port = number(arg, value(args, ++i, arg));
                 } else if ("--bind".equals(arg)) {
@@ -1509,7 +1581,34 @@ public final class AgentServer implements AutoCloseable {
                 config.httpAccess = HttpAccessPolicy.hosts(
                         allowedHosts.toArray(new String[allowedHosts.size()]));
             }
+            if (!allowedPrograms.isEmpty()) {
+                // 空名单会给 denyAll：那样就没意义了，所以直接报错，而不是安静地不装
+                config.execPolicy = CommandPolicy.allowlist(
+                        allowedPrograms.toArray(new String[allowedPrograms.size()]));
+                config.execAllow.addAll(allowedPrograms);
+            }
             return config;
+        }
+
+        /**
+         * 归一化 {@code --allow-exec} 的值：与 {@link CommandPolicy#allowlist}
+         * 一致地只看最后一段文件名（{@code /usr/bin/python3} → {@code python3}），
+         * 并在这里拒掉 {@code *}——「放行全部程序」不是一条该藏在命令行里的决定。
+         */
+        private static String program(String text) {
+            String program = text == null ? "" : text.trim();
+            int slash = program.lastIndexOf('/');
+            if (slash >= 0) {
+                program = program.substring(slash + 1);
+            }
+            if (program.isEmpty()) {
+                throw new IllegalArgumentException("--allow-exec needs a program name");
+            }
+            if ("*".equals(program)) {
+                throw new IllegalArgumentException("--allow-exec does not accept '*':"
+                        + " 列明具体程序（每个名字都意味着把一条执行路径交给模型）");
+            }
+            return program;
         }
 
         private static String value(String[] args, int index, String option) {
@@ -1631,6 +1730,42 @@ public final class AgentServer implements AutoCloseable {
             return this;
         }
 
+        /**
+         * 启用 {@code run_script} 并给定执行策略；传 null 表示不装配。
+         *
+         * <p>策略只管"哪个程序准跑"：沙箱、禁内联代码、环境清洗、超时杀树都在
+         * 能力层，改不动。
+         */
+        public Config execPolicy(CommandPolicy policy) {
+            this.execPolicy = policy;
+            return this;
+        }
+
+        /**
+         * 便捷写法：按程序名放行（语义见 {@link CommandPolicy#allowlist}）。
+         * 第一个程序同时作为模型不写 {@code interpreter} 时的默认解释器。
+         */
+        public Config allowExec(String... programs) {
+            this.execAllow.clear();
+            for (String program : programs) {
+                this.execAllow.add(program(program));
+            }
+            this.execPolicy = CommandPolicy.allowlist(
+                    this.execAllow.toArray(new String[this.execAllow.size()]));
+            return this;
+        }
+
+        /** 模型没写 interpreter 时用的默认解释器；默认取白名单第一个 */
+        public Config execInterpreter(String interpreter) {
+            this.execInterpreter = interpreter;
+            return this;
+        }
+
+        public Config execTimeoutMs(long execTimeoutMs) {
+            this.execTimeoutMs = execTimeoutMs;
+            return this;
+        }
+
         /** 覆盖默认 system 指令（技能清单仍会追加在后面） */
         public Config system(String system) {
             this.system = system;
@@ -1746,6 +1881,28 @@ public final class AgentServer implements AutoCloseable {
 
         public int browserTimeoutMs() {
             return browserTimeoutMs;
+        }
+
+        /** 生效的执行策略；null 表示不装配 run_script */
+        public CommandPolicy execPolicy() {
+            return execPolicy;
+        }
+
+        /** 白名单里的程序名（只读快照），供 /health 与 banner 展示 */
+        public List<String> execAllowlist() {
+            return Collections.unmodifiableList(new ArrayList<String>(execAllow));
+        }
+
+        /** 实际生效的默认解释器：显式配置 > 白名单第一个 > null（此时模型必须自己传） */
+        public String execInterpreter() {
+            if (execInterpreter != null && !execInterpreter.trim().isEmpty()) {
+                return execInterpreter.trim();
+            }
+            return execAllow.isEmpty() ? null : execAllow.get(0);
+        }
+
+        public long execTimeoutMs() {
+            return execTimeoutMs;
         }
 
         public String system() {
