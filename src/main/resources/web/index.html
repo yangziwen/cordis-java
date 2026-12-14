@@ -495,8 +495,12 @@
       finishTurn(turn, ev);
       // 首问落库后标题与排序都会变，收尾时刷新一次列表
       loadSessions();
+      // 这一轮可能建了、删了文件，右侧树同步一次（展开态保留）
+      refreshTree();
     } else if (ev.type === 'error') {
       failTurn(turn, ev.message);
+      // 出错前也可能已经跑过工具（比如最后一步才 429），照样同步
+      refreshTree();
     }
   }
 
@@ -629,11 +633,13 @@
   }
 
   // 一行 = 一个条目。目录的展开态就是紧随其后的 .kids 容器：折叠只隐藏它，
-  // 已经读过的子级不会再请求一次（点刷新才会重读）
+  // 已经读过的子级不会再请求一次（重读发生在收尾自动同步与点刷新时）
   function treeRow(path, name, isDir, depth, sizeText) {
     var row = el('div', 'node' + (isDir ? ' dir' : ''));
     row.style.paddingLeft = (6 + depth * 12) + 'px';
     row.title = path === '.' ? '工作区根' : path;
+    // 刷新树是按路径找回同一行的，所以路径得挂在行上
+    row.dataset.path = path;
     row.appendChild(el('span', 'tw', isDir ? '▸' : ''));
     row.appendChild(el('span', 'nm', name));
     if (sizeText) row.appendChild(el('span', 'sz', sizeText));
@@ -655,13 +661,14 @@
     if (kids && kids.classList.contains('kids')) {
       kids.hidden = !kids.hidden;
       twist.textContent = kids.hidden ? '▸' : '▾';
-      return;
+      return Promise.resolve();
     }
     twist.textContent = '▾';
     kids = el('div', 'kids');
     kids.appendChild(el('div', 'hint', '读取中…'));
     row.parentNode.insertBefore(kids, row.nextSibling);
-    listFiles(path).then(function (data) {
+    // 返回 Promise：刷新树要等父目录读完才去找子目录那一行
+    return listFiles(path).then(function (data) {
       kids.innerHTML = '';
       // 目录在前、同类按名字排；服务端只按名字排，这里补上“目录优先”的观感
       var entries = (data.entries || []).slice().sort(function (a, b) {
@@ -693,7 +700,72 @@
     var row = treeRow('.', treeRootLabel.textContent + '/', true, 0);
     row.addEventListener('click', function () { toggleDir(row, '.', 0); });
     treeBox.appendChild(row);
-    toggleDir(row, '.', 0);
+    return toggleDir(row, '.', 0);
+  }
+
+  // ---------- 文件树刷新 ----------
+
+  // 当前摊开的目录（含根）。重建会把这些行连同子级一起丢掉，所以先记下路径
+  function openDirs() {
+    var out = [];
+    var rows = treeBox.querySelectorAll('.node.dir');
+    for (var i = 0; i < rows.length; i++) {
+      var kids = rows[i].nextElementSibling;
+      if (kids && kids.classList.contains('kids') && !kids.hidden) {
+        out.push(rows[i].dataset.path);
+      }
+    }
+    return out;
+  }
+
+  // 按路径找行，不用属性选择器：路径里出现引号、方括号时选择器会炸
+  function rowOf(path) {
+    var rows = treeBox.querySelectorAll('.node.dir');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].dataset.path === path) return rows[i];
+    }
+    return null;
+  }
+
+  // depth 与 treeRow 同义：根是 0，每层 +1
+  function expandPath(path) {
+    var row = rowOf(path);
+    if (!row) return Promise.resolve();   // 这个目录刚被删掉，跳过
+    var kids = row.nextElementSibling;
+    // 已经展开的（比如根）不要再去点一次 toggleDir，那会把它折起来
+    if (kids && kids.classList.contains('kids') && !kids.hidden) return Promise.resolve();
+    return toggleDir(row, path, path === '.' ? 0 : path.split('/').length);
+  }
+
+  var treeRefreshing = false;
+  var treeAgain = false;
+
+  // 一轮结束后同步右侧树：agent 可能刚建了、删了、改了文件。
+  // 整体重建最简单，但会折叠用户摊开的目录，所以先记展开态、读完再原样铺回去
+  function refreshTree() {
+    // 上一次还没铺完又来了新的：合并成“铺完再来一次”，别让两次重建交织
+    if (treeRefreshing) {
+      treeAgain = true;
+      return Promise.resolve();
+    }
+    treeRefreshing = true;
+    var keep = openDirs();
+    return loadTree().then(function () {
+      // 由浅到深补展开：父目录读完，子目录那一行才存在（openDirs 是文档序）
+      return keep.reduce(function (chain, path) {
+        return chain.then(function () {
+          return expandPath(path).catch(function () { /* 单个目录失败不影响别的 */ });
+        });
+      }, Promise.resolve());
+    }).catch(function () {
+      // 读目录失败不该影响对话区；树停在根这一层，下轮收尾会再试
+    }).then(function () {
+      treeRefreshing = false;
+      if (treeAgain) {
+        treeAgain = false;
+        refreshTree();
+      }
+    });
   }
 
   // ---------- 会话切换 ----------
