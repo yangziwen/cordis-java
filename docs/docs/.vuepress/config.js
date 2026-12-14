@@ -36,7 +36,7 @@ module.exports = {
     themeConfig: {
         nav: [
             { text: '首页', link: '/' },
-            { text: '课程目录', link: '/course/' },
+            { text: '教程目录', link: '/course/' },
             { text: 'GitHub', link: 'https://github.com/yangziwen/cordis-java', target: '_blank' }
         ],
         displayAllHeaders: true,
@@ -48,7 +48,7 @@ module.exports = {
                     collapsable: false,
                     sidebarDepth: 2,
                     children: [
-                        ['', '00 · 课程总览'],
+                        ['', '00 · 教程总览'],
                         ['01-from-call-to-agent.md', '01 · 从一次模型调用到 agent'],
                         ['02-kernel-why.md', '02 · 为什么先要一个内核'],
                         ['03-thread-model.md', '03 · 主循环与扩展池'],
