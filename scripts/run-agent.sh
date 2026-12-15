@@ -37,6 +37,7 @@
 #   browser-channel =                # 留空 = 用 Playwright 自带的 chromium
 #   enable-cdp = true                # 第二套纯 CDP 引擎（cdp_* 工具），可与 enable-browser 同开
 #   cdp-chrome =                     # 留空 = 自动探测本机 Chrome/Chromium/Edge
+#   cdp-remote =                     # 连外部已运行的浏览器 CDP（如 http://browser:9222 或 ws://...）；非空时忽略 cdp-chrome
 #   allow-write = true
 #   debug = true
 #
@@ -167,6 +168,10 @@ load_config()
             cdp-chrome)
                 # 空值是合法配置：表示自动探测本机 Chrome/Chromium/Edge
                 CONFIG_ARGS+=("--cdp-chrome" "$value")
+                ;;
+            cdp-remote)
+                # 空值是合法配置：表示本地拉起 Chrome
+                CONFIG_ARGS+=("--cdp-remote" "$value")
                 ;;
             allow-host)
                 hosts=${value//,/ }

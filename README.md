@@ -123,27 +123,47 @@ export CORDIS_JAVA_MAX_TOKENS=8192                      # 可选，单次输出�
 
 ### 3. Docker 镜像（CDP-only，不带 node / Playwright）
 
-仓库根目录的 [Dockerfile](Dockerfile) 只装 `eclipse-temurin:8-jre-jammy` + 官方 Chrome stable + fat jar，
+仓库根目录的 [Dockerfile](Dockerfile) 只基于 `eclipse-temurin:8-jre-jammy` + fat jar，
 浏览器只走 `--enable-cdp`（纯 CDP 引擎），不装 node、不带 `driver-bundle`、不跑 `install-browser-deps.sh`。
-压缩后约 280–310 MB（Chrome deb ~145 + JRE ~85 + jar 14 + 系统依赖）。
+镜像按「是否内置 Chrome」拆成两个 target（参数和代码完全一致，只是浏览器来源不同）：
+
+| target / tag | 是否内置 Chrome | 用途 | 预估体积（压缩后 / 未压缩） |
+| --- | --- | --- | --- |
+| `cdp-bundled`（默认）→ `cordis-java:cdp-bundled` | 是（Chrome stable deb） | 单容器开箱即用 | 280–310 MB / ~850 MB |
+| `cdp-remote` → `cordis-java:cdp-remote` | 否 | 连外部/远程浏览器，主镜像轻 | 110–130 MB / ~320 MB |
 
 ```bash
-docker build -t cordis-java:cdp .
+# 内置 Chrome（默认 target）
+docker build -t cordis-java:cdp-bundled .
+
+# 不内置 Chrome（连外部 CDP）
+docker build --target cdp-remote -t cordis-java:cdp-remote .
 
 # 默认参数已内置：server --port 8787 --root /data --bind 0.0.0.0 --enable-cdp（未给 --allow-host → 导航全拒）
 docker run --rm -p 8787:8787 \
   -e CORDIS_JAVA_APP_ID=<api-key> -e CORDIS_JAVA_BASE_URL=https://api.openai.com/v1 \
-  -v "$PWD/agent-ws:/data" cordis-java:cdp
+  -v "$PWD/agent-ws:/data" cordis-java:cdp-bundled
 
 # 要放行主机/出网就完整追加参数（覆盖默认 CMD）
 docker run --rm -p 8787:8787 -e CORDIS_JAVA_APP_ID=... -e CORDIS_JAVA_BASE_URL=... \
-  -v "$PWD/agent-ws:/data" cordis-java:cdp \
+  -v "$PWD/agent-ws:/data" cordis-java:cdp-bundled \
     server --port 8787 --root /data --bind 0.0.0.0 --enable-cdp --allow-host '*.example.com' --enable-http
+
+# 外置浏览器版：默认参数会自动加 --cdp-remote ${CORDIS_JAVA_CDP_REMOTE:-http://browser:9222}
+docker run --rm -p 8787:8787 --network cordis \
+  -e CORDIS_JAVA_APP_ID=... -e CORDIS_JAVA_BASE_URL=... \
+  -e CORDIS_JAVA_CDP_REMOTE=http://browser:9222 \
+  -v "$PWD/agent-ws:/data" cordis-java:cdp-remote
 ```
 
 注意事项：进程以非 root（uid 10001）运行，挂载目录需该 uid 可写或加 `-u "$(id -u):$(id -g)"`；
-中文页面截图需把 Dockerfile 里的 `fonts-liberation` 换成 `fonts-noto-cjk`（体积 +~100 MB）；
+中文页面截图需把 `cdp-bundled` 里的 `fonts-liberation` 换成 `fonts-noto-cjk`（体积 +~100 MB）；
 控制台无鉴权，`--bind 0.0.0.0` 只适合本机或可信内网映射端口。`.dockerignore` 已把 `target/`、`docs/`、`skills/`、`agent-workspace/` 等排除在构建上下文外。
+
+**外置浏览器**：用 `cdp-remote` 或直接在宿主机/另一个容器里跑 Chrome（跨容器需
+`--remote-debugging-address=0.0.0.0 --remote-debugging-port=9222 --no-sandbox --disable-dev-shm-usage`），
+Agent 侧加 `--cdp-remote http://browser:9222`（`cdp-remote` 镜像默认已带，可用 `CORDIS_JAVA_CDP_REMOTE` 覆盖）；
+关服务只断连接，不杀对端浏览器。CDP 端口等于浏览器完全控制权，只应放在内部网络 / localhost。
 <img width="2728" height="1796" alt="image" src="https://github.com/user-attachments/assets/9a6cb5f9-9571-4a9c-a559-6f48878aab65" />
 
 ---
@@ -417,9 +437,19 @@ cdp.closeSync(snap.pageId);
 | `Page.javascriptDialogOpening` 在事件回调里异步 `handleJavaScriptDialog(accept)` | 不处理页面会卡死；回调跑在 OkHttp 读线程上，只能用非阻塞的 `call` |
 | 已知边界 | 只有 Chromium 内核；元素不可见直接报错不重试；跨进程 iframe（OOPIF）取不到；`target=_blank` 新标签页不登记 |
 
+**外置 / 远程浏览器**：CDP 引擎默认在本机拉起 Chrome，也可以是纯客户端连别人提供的浏览器：
+
+- `--cdp-remote http://host:9222`（也支持简写 `host:9222` 或直接给 `ws://...`）→ 不再探测 / 启动本机 Chrome；
+- 连接前先 `GET /json/version` 解析当前的 `webSocketDebuggerUrl`（Chrome 重启后 UUID 会变，不能缓存），
+  远端浏览器重启后下一次操作会自动重连，旧 `pageId` 失效并报 `unknown page`；
+- 服务关闭时只断 WebSocket，**不杀对端浏览器**；`--cdp-remote` 与 `--cdp-chrome`、`--cdp-headful` 互斥；
+- 典型用法是 Docker 里单开一个 Chrome / `chrome-headless-shell` 容器（内部网络暴露 9222），
+  Agent 镜像不装浏览器、只带运行时与 jar；`/health` 会给出 `cdpMode`（`local`|`remote`）、`cdpRemote`、`cdpConnected`。
+
 两套开关互相独立，同时开启时**默认用 Playwright 那套**：`browser_*` 与 `cdp_*` 名字不冲突，
 AgentServer 会在 system prompt 里追加一句「默认一律用 `browser_*`，除非明确要求用 `cdp_*`」，
-`/health` 的 `browserDefault` 也写 `playwright`；`run-agent.sh` 的配置键是 `enable-cdp` / `cdp-chrome` / `cdp-headful`。
+`/health` 的 `browserDefault` 也写 `playwright`；`run-agent.sh` 的配置键是 `enable-cdp` / `cdp-chrome` /
+`cdp-remote` / `cdp-headful`。
 
 ---
 
@@ -554,6 +584,7 @@ export CORDIS_JAVA_BASE_URL=https://api.openai.com/v1
 | `--browser-headful` | 无头模式 | 以有界面模式启动，便于观察 |
 | `--enable-cdp` | 关闭 | 再装配 8 个 `cdp_*` 工具（纯 CDP 引擎，不依赖 Playwright / node）；导航策略同样复用 `--allow-host`；与 `--enable-browser` 同开时默认用 `browser_*` |
 | `--cdp-chrome <path>` | 自动探测 | CDP 引擎用的 Chrome / Chromium / Edge 可执行文件（也可用环境变量 `CORDIS_JAVA_CDP_CHROME`） |
+| `--cdp-remote <url>` | 无 | CDP 引擎不启动本地 Chrome，连到外部已运行的浏览器（`http://host:9222`、`host:9222` 或 `ws://...`）；给出后忽略 `--cdp-chrome` / `--cdp-headful` 且与之互斥；关服务只断连接、不杀对端浏览器 |
 | `--cdp-headful` | 无头模式 | CDP 引擎以有界面模式启动 Chrome，便于观察 |
 | `--allow-exec <prog>` | 无 | 允许模型执行的本机程序名，可重复（`/usr/bin/python3` 会被归一成 `python3`；不接受 `*`）。未配置时不装配 `run_script` |
 | `--exec-timeout` | 60000 | 单次执行超时；到点先 TERM 再 KILL，按 ppid 从叶子到根清理整棵树 |
@@ -578,6 +609,7 @@ enable-http = true               # 装配 http 工具（不写则不装配；单
 enable-browser = true
 browser-channel = chrome
 enable-cdp = true                # 第二套纯 CDP 引擎；与 enable-browser 同开时默认用 browser_*
+# cdp-remote = http://browser:9222   # 连外部已运行的浏览器（给出后忽略 cdp-chrome）
 allow-write = true
 debug = false
 ```
@@ -618,7 +650,7 @@ debug = false
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 网页控制台（单文件 HTML，与 API 同源；classpath 资源 `web/index.html`） |
-| GET | `/health` | 模型、记忆文件（`memory` 字段）、可见工具、技能数、写入策略、会话数、`http`/`httpScope`（`all`|`allowlist`|`deny-all`）、`browser`/`browserScope`/`browserPages`、`cdpBrowser`/`cdpScope`/`cdpPages`、`browserDefault`（`playwright`|`cdp`）、`exec`/`execScope`/`execAllow`/`execTree`/`execApprove`（人审开着时另有 `execApproveTimeoutMs`、`execPending`） |
+| GET | `/health` | 模型、记忆文件（`memory` 字段）、可见工具、技能数、写入策略、会话数、`http`/`httpScope`（`all`|`allowlist`|`deny-all`）、`browser`/`browserScope`/`browserPages`、`cdpBrowser`/`cdpScope`/`cdpPages`/`cdpMode`（`local`|`remote`）/`cdpRemote`（仅 remote）/`cdpConnected`、`browserDefault`（`playwright`|`cdp`）、`exec`/`execScope`/`execAllow`/`execTree`/`execApprove`（人审开着时另有 `execApproveTimeoutMs`、`execPending`） |
 | POST | `/chat` | `{"session":"可选","message":"...","stream":false}` → `{"session","answer","stopReason","steps","toolCalls","elapsedMs","events"}` |
 | POST | `/chat` | 加 `"stream":true` 或 `Accept: text/event-stream` → 逐帧 `data: {"type":...}` |
 | POST | `/reset` | `{"session":"..."}` 删除该会话的库内历史与内存缓存 |
@@ -810,7 +842,7 @@ java -Dorg.slf4j.simpleLogger.showDateTime=true \
 |---|---|
 | ERROR | 框架内部不可恢复：主循环任务抛出、fiber 挂载/卸载失败、`handle` 之外必须留痕的异常 |
 | WARN | 降级但继续：监听器抛错、事务回滚/复原失败、HTTP 500、浏览器预热失败 |
-| INFO | 一次性生命周期事实：workspace 就绪、技能数、driver 启动与耗时、浏览器预热完成（CDP 引擎另打 `cdp browser up: chrome=… headless=… startup=…ms`） |
+| INFO | 一次性生命周期事实：workspace 就绪、技能数、driver 启动与耗时、浏览器预热完成（CDP 引擎另打 `cdp browser up: chrome=… headless=… startup=…ms` 或 `remote=… ws=… startup=…ms`） |
 | DEBUG | 高频或纯诊断：连接建立、临时文件清理失败、driver 关闭 |
 
 ---

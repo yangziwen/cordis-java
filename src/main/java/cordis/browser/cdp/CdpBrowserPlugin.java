@@ -27,6 +27,9 @@ import cordis.http.HttpAccessPolicy;
  *   <li>{@code headless}（默认 true）；</li>
  *   <li>{@code chrome}（默认空串 = 自动探测）：Chrome 可执行文件路径或 PATH 里的名字；
  *       探测顺序见 {@link CdpBrowserService#resolveChrome(String)}；</li>
+ *   <li>{@code remote}（默认空串 = 本地拉起 Chrome）：外部浏览器的 CDP 地址，
+ *       如 {@code http://browser:9222} 或 {@code ws://…}；非空时忽略 {@code chrome} /
+ *       {@code headless}，卸载时只断连接、不杀对端浏览器；</li>
  *   <li>{@code maxPages}（默认 8）：超过就关掉最久未用的页面；</li>
  *   <li>{@code timeoutMs}（默认 20000）：导航与元素操作超时；</li>
  *   <li>{@code snapshotChars}（默认 12000）：单次快照回填上限；</li>
@@ -65,7 +68,8 @@ public class CdpBrowserPlugin implements Component {
                 intConfig(config, "snapshotChars", CdpBrowserService.DEFAULT_SNAPSHOT_CHARS),
                 booleanConfig(config, "headless", true),
                 stringConfig(config, "chrome", ""),
-                config.get("userAgent") == null ? null : String.valueOf(config.get("userAgent")));
+                config.get("userAgent") == null ? null : String.valueOf(config.get("userAgent")),
+                stringConfig(config, "remote", ""));
 
         ctx.scheduler.<Boolean>offload(() -> {
             try {

@@ -148,7 +148,9 @@ import cordis.util.Maps;
  *
  * <p><b>第二套引擎（纯 CDP）</b>：{@code --enable-cdp} 另挂一套 {@code cdp_*} 八个工具，
  * 直连 Chrome DevTools Protocol（不经过 Playwright / node），用本机 Chrome 或
- * {@code --cdp-chrome <path>} 指定的可执行文件。两套开关互相独立、可同时开启：
+ * {@code --cdp-chrome <path>} 指定的可执行文件；也可以不本机起 Chrome，用
+ * {@code --cdp-remote <http://host:9222>} 连到外部已运行的浏览器（主镜像不用带浏览器）。
+ * 两套开关互相独立、可同时开启：
  * 同时开启时工具名前缀不同（{@code browser_*} 与 {@code cdp_*}）不会冲突，但
  * <b>默认用 Playwright 那套</b>——system prompt 会明确交代，{@code /health} 的
  * {@code browserDefault} 也会写 {@code playwright}。
@@ -386,6 +388,7 @@ public final class AgentServer implements AutoCloseable {
                         "screenshotDir", root.resolve("screenshots").toString(),
                         "headless", config.cdpHeadless(),
                         "chrome", config.cdpChrome(),
+                        "remote", config.cdpRemote(),
                         "timeoutMs", config.browserTimeoutMs())).await().join());
                 fibers.add(ctx.registry.use(CdpTools.INSTANCE, Maps.of()).await().join());
             }
@@ -632,6 +635,11 @@ public final class AgentServer implements AutoCloseable {
                 body.put("cdpScope", config.browserDenyAll() ? "deny-all"
                         : (cdpPolicy.open() ? "all" : "allowlist"));
                 body.put("cdpPages", cdp.pageCount());
+                body.put("cdpMode", cdp.isRemote() ? "remote" : "local");
+                if (cdp.isRemote()) {
+                    body.put("cdpRemote", cdp.remoteEndpoint());
+                }
+                body.put("cdpConnected", cdp.isStarted());
             }
             if (browser != null || cdp != null) {
                 // 两套同开时默认用 Playwright：模型侧由 system prompt 交代，这里给运维看
@@ -1536,13 +1544,15 @@ public final class AgentServer implements AutoCloseable {
         }
         if (server.config.cdpBrowser()) {
             HttpAccessPolicy cdpPolicy = server.config.browserPolicy();
+            String remote = server.config.cdpRemote();
+            String prefix = remote.isEmpty() ? "" : "远程浏览器 " + remote + "；";
             String cdpLine;
             if (server.config.browserDenyAll()) {
-                cdpLine = "on (无白名单：所有导航都会被拒，用 --allow-host 放行)";
+                cdpLine = "on (" + prefix + "无白名单：所有导航都会被拒，用 --allow-host 放行)";
             } else if (cdpPolicy.open()) {
-                cdpLine = "on (全部主机放行 —— 仅建议本地调试)";
+                cdpLine = "on (" + prefix + "全部主机放行 —— 仅建议本地调试)";
             } else {
-                cdpLine = "on (白名单逐跳校验，纯 CDP 引擎，截图落在 <root>/screenshots)";
+                cdpLine = "on (" + prefix + "白名单逐跳校验，纯 CDP 引擎，截图落在 <root>/screenshots)";
             }
             System.out.println("[agent-server] cdp tools: " + cdpLine);
         } else {
@@ -1645,6 +1655,9 @@ public final class AgentServer implements AutoCloseable {
                 + "与 --enable-browser 同开时默认用 browser_*；默认关闭");
         System.out.println("  --cdp-chrome <path>  CDP 引擎用的 Chrome/Chromium 可执行文件；不写则自动探测"
                 + "（也可用环境变量 " + ENV_CDP_CHROME + "）");
+        System.out.println("  --cdp-remote <url>  CDP 引擎不启动本地 Chrome，连到外部已运行的浏览器"
+                + "（如 http://browser:9222，或直接给 ws://...，也支持 host:9222）；"
+                + "给出后忽略 --cdp-chrome / --cdp-headful，服务关闭时只断连接、不杀对端浏览器");
         System.out.println("  --cdp-headful      CDP 引擎有界面启动 Chrome（默认无头）");
         System.out.println("  --allow-exec <prog>  允许模型执行的本机程序，可重复（如 python3、sh、node）；"
                 + "不写则不装配 run_script。脚本必须先写进工作区再执行，argv 不经过 shell");
@@ -1715,6 +1728,9 @@ public final class AgentServer implements AutoCloseable {
         /** CDP 引擎用的 Chrome 路径；空串 = 自动探测本机 Chrome/Chromium/Edge */
         private String cdpChrome = "";
 
+        /** CDP 引擎连的外部浏览器地址（http://host:9222 或 ws://...）；空串 = 本地拉起 Chrome */
+        private String cdpRemote = "";
+
         private boolean cdpHeadless = true;
 
         /** 命令执行策略；null 表示不装配 run_script（默认） */
@@ -1756,6 +1772,7 @@ public final class AgentServer implements AutoCloseable {
             config.maxTokens = maxTokens == null ? 0 : number(ENV_MAX_TOKENS, maxTokens);
             final List<String> allowedHosts = new ArrayList<String>();
             final List<String> allowedPrograms = new ArrayList<String>();
+            boolean cdpHeadfulRequested = false;
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
                 if ("--help".equals(arg) || "-h".equals(arg)) {
@@ -1778,8 +1795,11 @@ public final class AgentServer implements AutoCloseable {
                     config.cdpBrowser = true;
                 } else if ("--cdp-chrome".equals(arg)) {
                     config.cdpChrome = value(args, ++i, arg);
+                } else if ("--cdp-remote".equals(arg)) {
+                    config.cdpRemote = value(args, ++i, arg).trim();
                 } else if ("--cdp-headful".equals(arg)) {
                     config.cdpHeadless = false;
+                    cdpHeadfulRequested = true;
                 } else if ("--allow-exec".equals(arg)) {
                     allowedPrograms.add(program(value(args, ++i, arg)));
                 } else if ("--exec-timeout".equals(arg)) {
@@ -1820,6 +1840,14 @@ public final class AgentServer implements AutoCloseable {
                 // 人审是白名单之上的一道，不能反过来替代白名单
                 throw new IllegalArgumentException("--exec-approve 需要至少一个 --allow-exec："
                         + "审批只在白名单内部生效，不会自己放开程序");
+            }
+            if (!config.cdpRemote.isEmpty() && !config.cdpChrome.isEmpty()) {
+                throw new IllegalArgumentException("--cdp-remote 与 --cdp-chrome 不能同时使用："
+                        + "前者连外部浏览器，后者启动本地 Chrome");
+            }
+            if (!config.cdpRemote.isEmpty() && cdpHeadfulRequested) {
+                throw new IllegalArgumentException("--cdp-remote 与 --cdp-headful 不能同时使用："
+                        + "远程浏览器有没有界面由对端决定");
             }
             return config;
         }
@@ -1984,6 +2012,12 @@ public final class AgentServer implements AutoCloseable {
         /** CDP 引擎用的 Chrome 可执行文件；空串 = 自动探测 */
         public Config cdpChrome(String chrome) {
             this.cdpChrome = chrome;
+            return this;
+        }
+
+        /** CDP 引擎连的外部浏览器地址（http://host:9222 或 ws://...）；空串 = 本地拉起 Chrome */
+        public Config cdpRemote(String remote) {
+            this.cdpRemote = remote;
             return this;
         }
 
@@ -2188,6 +2222,10 @@ public final class AgentServer implements AutoCloseable {
 
         public String cdpChrome() {
             return cdpChrome;
+        }
+
+        public String cdpRemote() {
+            return cdpRemote;
         }
 
         public boolean cdpHeadless() {

@@ -56,7 +56,9 @@ import cordis.http.HttpAccessPolicy;
  * <ul>
  *   <li><b>自己起 Chrome</b>：{@code chrome --headless=new --remote-debugging-port=0
  *       --user-data-dir=<temp>}，从 stderr 读 {@code DevTools listening on ws://…}，
- *       用 okhttp 的 WebSocket 连上去；</li>
+ *       用 okhttp 的 WebSocket 连上去；也可以不自己起，配置 {@code remote} 连到
+ *       外部已运行的浏览器（{@code http://host:9222} 或现成的 {@code ws://…}），
+ *       此时关服务只断开连接，不杀对端浏览器；</li>
  *   <li><b>自己建页面</b>：{@code Target.createTarget} + {@code Target.attachToTarget
  *       flatten}，之后每条命令带 {@code sessionId}；</li>
  *   <li><b>自己拼快照</b>：{@code Accessibility.getFullAXTree} 返回的是<b>扁平</b>
@@ -147,6 +149,9 @@ public class CdpBrowserService extends Service {
     /** Chrome 可执行文件；空串 = 自动探测系统 Chrome / Chromium / Edge */
     private final String chrome;
 
+    /** 远程浏览器地址（http://host:9222 或 ws://…）；空串 = 本地拉起 Chrome */
+    private final String remote;
+
     private final String userAgent;
 
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
@@ -171,6 +176,18 @@ public class CdpBrowserService extends Service {
     public CdpBrowserService(Context ctx, HttpAccessPolicy policy, Path screenshotDir, int maxPages,
                              int timeoutMs, int snapshotChars, boolean headless, String chrome,
                              String userAgent) {
+        this(ctx, policy, screenshotDir, maxPages, timeoutMs, snapshotChars, headless, chrome,
+                userAgent, "");
+    }
+
+    /**
+     * @param remote 远程浏览器地址；非空时不再探测/启动本机 Chrome，而是连到这个
+     *               CDP 端点（{@code http://host:9222}、{@code host:9222}、
+     *               {@code ws://…} 都行）；关服务时只断 WebSocket，不杀对端进程
+     */
+    public CdpBrowserService(Context ctx, HttpAccessPolicy policy, Path screenshotDir, int maxPages,
+                             int timeoutMs, int snapshotChars, boolean headless, String chrome,
+                             String userAgent, String remote) {
         super(ctx, "cdp.browser");
         this.policy = policy == null ? HttpAccessPolicy.denyAll() : policy;
         this.screenshotDir = screenshotDir;
@@ -181,6 +198,16 @@ public class CdpBrowserService extends Service {
         this.chrome = chrome == null ? "" : chrome.trim();
         this.userAgent = userAgent == null || userAgent.trim().isEmpty()
                 ? DEFAULT_USER_AGENT : userAgent.trim();
+        this.remote = remote == null ? "" : remote.trim();
+    }
+
+    /** 远程 CDP 地址；空串 = 本地拉起 Chrome */
+    public String remoteEndpoint() {
+        return remote;
+    }
+
+    public boolean isRemote() {
+        return !remote.isEmpty();
     }
 
     // ---------- 页面生命周期 ----------
@@ -294,11 +321,11 @@ public class CdpBrowserService extends Service {
 
     public PageSnapshot snapshotSync(String pageId) {
         assertNotMainLoop("CdpBrowserService.snapshotSync");
+        ensureStarted();
         Session session = session(pageId);
         session.lock.lock();
         try {
             long start = System.currentTimeMillis();
-            ensureStarted();
             return snapshot(session, start);
         } finally {
             session.lock.unlock();
@@ -314,11 +341,11 @@ public class CdpBrowserService extends Service {
 
     public PageSnapshot clickSync(String pageId, String ref) {
         assertNotMainLoop("CdpBrowserService.clickSync");
+        CdpConnection connection = ensureStarted();
         Session session = session(pageId);
         session.lock.lock();
         try {
             long start = System.currentTimeMillis();
-            CdpConnection connection = ensureStarted();
             int backend = backendOf(session, requireRef(ref));
             String objectId = resolveObject(connection, session, backend);
             double[] point;
@@ -361,11 +388,11 @@ public class CdpBrowserService extends Service {
 
     public PageSnapshot typeSync(String pageId, String ref, String text, boolean submit) {
         assertNotMainLoop("CdpBrowserService.typeSync");
+        CdpConnection connection = ensureStarted();
         Session session = session(pageId);
         session.lock.lock();
         try {
             long start = System.currentTimeMillis();
-            CdpConnection connection = ensureStarted();
             int backend = backendOf(session, requireRef(ref));
             String objectId = resolveObject(connection, session, backend);
             try {
@@ -419,11 +446,11 @@ public class CdpBrowserService extends Service {
 
     public PageSnapshot pressSync(String pageId, String key) {
         assertNotMainLoop("CdpBrowserService.pressSync");
+        CdpConnection connection = ensureStarted();
         Session session = session(pageId);
         session.lock.lock();
         try {
             long start = System.currentTimeMillis();
-            CdpConnection connection = ensureStarted();
             NavWatch watch = new NavWatch(session);
             try {
                 pressKey(connection, session, key == null || key.trim().isEmpty()
@@ -448,11 +475,11 @@ public class CdpBrowserService extends Service {
 
     public PageSnapshot waitSync(String pageId, long ms) {
         assertNotMainLoop("CdpBrowserService.waitSync");
+        ensureStarted();
         Session session = session(pageId);
         session.lock.lock();
         try {
             long start = System.currentTimeMillis();
-            CdpConnection connection = ensureStarted();
             sleep(Math.max(0, Math.min(ms, 60000)));
             return snapshot(session, start);
         } finally {
@@ -469,10 +496,10 @@ public class CdpBrowserService extends Service {
 
     public String screenshotSync(String pageId) {
         assertNotMainLoop("CdpBrowserService.screenshotSync");
+        CdpConnection connection = ensureStarted();
         Session session = session(pageId);
         session.lock.lock();
         try {
-            CdpConnection connection = ensureStarted();
             ObjectNode params = object();
             params.put("format", "png");
             String data = connection.send("Page.captureScreenshot", params, session.cdpSessionId,
@@ -539,8 +566,15 @@ public class CdpBrowserService extends Service {
             if (conn != null && !conn.isClosed()) {
                 return conn;
             }
+            if (conn != null) {
+                // 旧连接已断开（本地 Chrome 崩了 / 远端浏览器重启）：旧页面句柄全部失效
+                clearSessions();
+            }
             stopChrome();
             long begin = System.currentTimeMillis();
+            if (!remote.isEmpty()) {
+                return connectRemote(begin);
+            }
             String exe = resolveChrome(chrome);
             Path profile;
             try {
@@ -631,26 +665,55 @@ public class CdpBrowserService extends Service {
                         + (tailText.isEmpty() ? "" : ": " + tailText));
             }
             try {
-                conn = CdpConnection.connect(chromeWs, new CdpConnection.Listener() {
-                    @Override
-                    public void onEvent(String method, ObjectNode params, String sessionId) {
-                        handleEvent(method, params, sessionId);
-                    }
-
-                    @Override
-                    public void onClosed(String reason) {
-                        LOG.info("cdp connection closed: {}", reason);
-                    }
-                });
-            } catch (IOException e) {
+                conn = openConnection(chromeWs);
+            } catch (RuntimeException e) {
                 stopChrome();
-                throw new IllegalStateException("cannot connect to chrome devtools: "
-                        + e.getMessage(), e);
+                throw e;
             }
             LOG.info("cdp browser up: chrome={} headless={} startup={}ms", exe, headless,
                     System.currentTimeMillis() - begin);
             return conn;
         }
+    }
+
+    /** 远端模式：查 /json/version 拿当前 ws 地址再连（浏览器重启后 UUID 会变） */
+    private CdpConnection connectRemote(long begin) {
+        String wsUrl;
+        try {
+            wsUrl = CdpConnection.discover(remote);
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot reach remote cdp endpoint (" + remote + "): "
+                    + e.getMessage(), e);
+        }
+        chromeWs = wsUrl;
+        conn = openConnection(wsUrl);
+        LOG.info("cdp browser up: remote={} ws={} startup={}ms", remote, wsUrl,
+                System.currentTimeMillis() - begin);
+        return conn;
+    }
+
+    private CdpConnection openConnection(String wsUrl) {
+        try {
+            return CdpConnection.connect(wsUrl, new CdpConnection.Listener() {
+                @Override
+                public void onEvent(String method, ObjectNode params, String sessionId) {
+                    handleEvent(method, params, sessionId);
+                }
+
+                @Override
+                public void onClosed(String reason) {
+                    LOG.info("cdp connection closed: {}", reason);
+                }
+            });
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot connect to chrome devtools (" + wsUrl + "): "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private void clearSessions() {
+        sessions.clear();
+        cdpSessions.clear();
     }
 
     private void stopChrome() {
@@ -1499,7 +1562,9 @@ public class CdpBrowserService extends Service {
     @Override
     public String toString() {
         return "CdpBrowserService(pages=" + sessions.size() + ", started=" + isStarted()
-                + ", headless=" + headless + ", chrome=" + (chrome.isEmpty() ? "auto" : chrome) + ")";
+                + ", headless=" + headless
+                + ", browser=" + (remote.isEmpty()
+                        ? "local:" + (chrome.isEmpty() ? "auto" : chrome) : "remote:" + remote) + ")";
     }
 
     /** 一个页面 = 一个 CDP target + 一个 flatten session；cookie/存储随临时 profile 隔离 */

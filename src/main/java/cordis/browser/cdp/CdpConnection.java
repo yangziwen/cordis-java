@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
+import okhttp3.ResponseBody;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
@@ -133,6 +134,71 @@ final class CdpConnection {
             throw new IOException("cdp connect failed (" + wsUrl + "): " + failure[0]);
         }
         return holder[0];
+    }
+
+    /**
+     * 解析远程浏览器的入口地址，得到浏览器级 WebSocket 地址。
+     *
+     * <p>支持几种写法：
+     * <ul>
+     *   <li>{@code ws://host:9222/devtools/browser/<id>}：直接用；</li>
+     *   <li>{@code host:9222} 或 {@code http://host:9222}：GET {@code /json/version}
+     *       从 {@code webSocketDebuggerUrl} 取（Chrome 重启后 UUID 会变，所以不能缓存）；</li>
+     *   <li>{@code http://host:9222/json/version}：直接用这个地址查。</li>
+     * </ul>
+     */
+    static String discover(String endpoint) throws IOException {
+        String value = endpoint == null ? "" : endpoint.trim();
+        if (value.isEmpty()) {
+            throw new IOException("empty cdp endpoint");
+        }
+        if (value.startsWith("ws://") || value.startsWith("wss://")) {
+            return value;
+        }
+        String base = value;
+        if (!base.contains("://")) {
+            base = "http://" + base;
+        }
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        String versionUrl = base.endsWith("/json/version") ? base : base + "/json/version";
+        OkHttpClient client = new OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build();
+        try {
+            Response response = client.newCall(new Request.Builder().url(versionUrl).build())
+                    .execute();
+            try {
+                if (!response.isSuccessful()) {
+                    throw new IOException("GET " + versionUrl + " returned HTTP "
+                            + response.code());
+                }
+                ResponseBody body = response.body();
+                String text = body == null ? "" : body.string();
+                JsonNode json = JSON.readTree(text);
+                String ws = json.path("webSocketDebuggerUrl").asText("");
+                if (ws.isEmpty()) {
+                    throw new IOException("no webSocketDebuggerUrl in " + versionUrl);
+                }
+                return ws;
+            } finally {
+                response.close();
+            }
+        } catch (IOException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new IOException("invalid cdp endpoint response from " + versionUrl + ": "
+                    + e.getMessage(), e);
+        } finally {
+            try {
+                client.dispatcher().executorService().shutdown();
+                client.connectionPool().evictAll();
+            } catch (RuntimeException ignored) {
+                // 清理失败不影响结果
+            }
+        }
     }
 
     boolean isClosed() {
