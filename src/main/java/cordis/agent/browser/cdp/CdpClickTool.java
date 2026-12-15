@@ -1,8 +1,10 @@
-package cordis.agent.browser;
+package cordis.agent.browser.cdp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
 import cordis.agent.Tool;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
 import cordis.browser.cdp.CdpBrowserService;
 
 /** {@code cdp_click}：按快照里的 ref 点击（真实鼠标事件），返回点击后的新快照 */

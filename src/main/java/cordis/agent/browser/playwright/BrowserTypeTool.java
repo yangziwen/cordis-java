@@ -1,9 +1,11 @@
-package cordis.agent.browser;
+package cordis.agent.browser.playwright;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
 import cordis.agent.Tool;
-import cordis.browser.BrowserService;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
+import cordis.browser.playwright.BrowserService;
 
 /** {@code browser_type}：往输入框填字，可选回车提交，返回操作后的新快照 */
 final class BrowserTypeTool implements Tool {

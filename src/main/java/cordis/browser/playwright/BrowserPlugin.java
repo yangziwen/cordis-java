@@ -1,4 +1,4 @@
-package cordis.browser;
+package cordis.browser.playwright;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;

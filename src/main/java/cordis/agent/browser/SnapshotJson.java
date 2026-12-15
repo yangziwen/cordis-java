@@ -11,12 +11,12 @@ import cordis.browser.PageSnapshot;
  * {@code text} 只在与 snapshot 互补时给出；{@code truncated} 提醒模型「后面还有，
  * 需要更细就看别的页或先窄化操作」。
  */
-final class SnapshotJson {
+public final class SnapshotJson {
 
     private SnapshotJson() {
     }
 
-    static ObjectNode encode(PageSnapshot snapshot) {
+    public static ObjectNode encode(PageSnapshot snapshot) {
         ObjectNode out = Json.MAPPER.createObjectNode();
         out.put("pageId", snapshot.pageId);
         out.put("url", snapshot.url);

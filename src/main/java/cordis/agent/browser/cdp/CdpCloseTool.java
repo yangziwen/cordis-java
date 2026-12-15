@@ -1,29 +1,32 @@
-package cordis.agent.browser;
+package cordis.agent.browser.cdp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import cordis.agent.Tool;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
 import cordis.browser.cdp.CdpBrowserService;
 
-/** {@code cdp_screenshot}：整页截图落盘，返回路径 */
-final class CdpScreenshotTool implements Tool {
+/** {@code cdp_close}：关掉页面（关掉它的 target，cookie/存储随临时 profile 在服务关闭时清理） */
+final class CdpCloseTool implements Tool {
 
     private final CdpBrowserService cdp;
 
-    CdpScreenshotTool(CdpBrowserService cdp) {
+    CdpCloseTool(CdpBrowserService cdp) {
         this.cdp = cdp;
     }
 
     @Override
     public String name() {
-        return "cdp_screenshot";
+        return "cdp_close";
     }
 
     @Override
     public String description() {
-        return "用 CDP 引擎给当前页面截图并保存到工作区，返回文件路径。"
-                + "若同时提供 browser_* 工具，默认优先用 browser_screenshot。";
+        return "用 CDP 引擎关闭一个浏览器页面。任务完成后请关掉，否则页面会一直占着内存"
+                + "（服务端也有 LRU 上限，但别依赖它）。"
+                + "若同时提供 browser_* 工具，默认优先用 browser_close。";
     }
 
     @Override
@@ -36,10 +39,11 @@ final class CdpScreenshotTool implements Tool {
     @Override
     public String run(String arguments) throws Exception {
         JsonNode args = Json.MAPPER.readTree(arguments);
-        String path = cdp.screenshotSync(Json.required(args, "pageId"));
+        String pageId = args.path("pageId").asText("");
+        boolean closed = cdp.closeSync(pageId);
         ObjectNode out = Json.MAPPER.createObjectNode();
-        out.put("pageId", args.get("pageId").asText());
-        out.put("path", path);
+        out.put("pageId", pageId);
+        out.put("closed", closed);
         return Json.MAPPER.writeValueAsString(out);
     }
 

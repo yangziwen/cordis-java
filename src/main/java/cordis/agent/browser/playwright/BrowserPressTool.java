@@ -1,9 +1,11 @@
-package cordis.agent.browser;
+package cordis.agent.browser.playwright;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
 import cordis.agent.Tool;
-import cordis.browser.BrowserService;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
+import cordis.browser.playwright.BrowserService;
 
 /** {@code browser_press}：发送按键（Enter / Tab / Escape / ArrowDown / PageDown） */
 final class BrowserPressTool implements Tool {

@@ -19,7 +19,7 @@ import cordis.agent.LlmClient;
 import cordis.agent.LlmReply;
 import cordis.agent.Tool;
 import cordis.agent.ToolService;
-import cordis.agent.browser.CdpTools;
+import cordis.agent.browser.cdp.CdpTools;
 import cordis.browser.cdp.CdpBrowserPlugin;
 import cordis.browser.cdp.CdpBrowserService;
 import cordis.core.Context;

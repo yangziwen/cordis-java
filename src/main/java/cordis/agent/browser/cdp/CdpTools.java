@@ -1,4 +1,4 @@
-package cordis.agent.browser;
+package cordis.agent.browser.cdp;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Set;
 
 import cordis.agent.Tool;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
 import cordis.agent.ToolService;
 import cordis.browser.cdp.CdpBrowserService;
 import cordis.core.Component;

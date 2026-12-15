@@ -1,10 +1,12 @@
-package cordis.agent.browser;
+package cordis.agent.browser.playwright;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import cordis.agent.Tool;
-import cordis.browser.BrowserService;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
+import cordis.browser.playwright.BrowserService;
 
 /**
  * {@code browser_screenshot}：整页截图落盘，返回路径。

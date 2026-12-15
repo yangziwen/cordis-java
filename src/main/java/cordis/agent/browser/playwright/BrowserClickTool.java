@@ -1,9 +1,11 @@
-package cordis.agent.browser;
+package cordis.agent.browser.playwright;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
 import cordis.agent.Tool;
-import cordis.browser.BrowserService;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
+import cordis.browser.playwright.BrowserService;
 
 /** {@code browser_click}：按快照里的 ref 点击，返回点击后的新快照 */
 final class BrowserClickTool implements Tool {

@@ -3,11 +3,11 @@ package cordis.browser;
 /**
  * 一次「页面快照」的结果：给模型看的全部信息都在这里。
  *
- * <p>{@link #snapshot} 是 Playwright 的无障碍树快照（AI 模式），每个可交互
- * 节点自带 {@code [ref=e12]}；模型下一步说「点 e12」，适配层就
- * {@code page.getByRef("e12").click()}。用无障碍树而不是 innerHTML 的原因：
- * 一个电商页的 DOM 有几十万字符，无障碍树通常只有几千，且天然滤掉导航栏、
- * 广告、内联样式这些噪声。
+ * <p>{@link #snapshot} 是引擎产出的无障碍树快照（Playwright 走 AI 模式、
+ * CDP 引擎走 {@code Accessibility.getFullAXTree}），每个可交互节点自带
+ * {@code [ref=e12]}；模型下一步说「点 e12」，适配层就按 ref 驱动对应引擎点击。
+ * 用无障碍树而不是 innerHTML 的原因：一个电商页的 DOM 有几十万字符，
+ * 无障碍树通常只有几千，且天然滤掉导航栏、广告、内联样式这些噪声。
  *
  * <p>{@link #text} 是 {@code body} 的可见文本，仅在无障碍树为空时回填（少数
  * canvas / 纯文本页），避免同一份内容喂两遍浪费上下文。

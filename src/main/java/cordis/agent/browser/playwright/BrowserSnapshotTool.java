@@ -1,9 +1,11 @@
-package cordis.agent.browser;
+package cordis.agent.browser.playwright;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
 import cordis.agent.Tool;
-import cordis.browser.BrowserService;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
+import cordis.browser.playwright.BrowserService;
 
 /** {@code browser_snapshot}：重新读一次当前页面的快照（内容变了但没做操作时用） */
 final class BrowserSnapshotTool implements Tool {

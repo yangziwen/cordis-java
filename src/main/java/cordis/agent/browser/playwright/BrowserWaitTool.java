@@ -1,9 +1,11 @@
-package cordis.agent.browser;
+package cordis.agent.browser.playwright;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
 import cordis.agent.Tool;
-import cordis.browser.BrowserService;
+import cordis.agent.browser.Json;
+import cordis.agent.browser.SnapshotJson;
+import cordis.browser.playwright.BrowserService;
 
 /** {@code browser_wait}：干等一段时间后再读快照（懒加载 / 动画 / 异步请求） */
 final class BrowserWaitTool implements Tool {

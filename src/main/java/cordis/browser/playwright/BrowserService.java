@@ -1,4 +1,4 @@
-package cordis.browser;
+package cordis.browser.playwright;
 
 import java.io.IOException;
 import java.net.URI;
@@ -22,6 +22,7 @@ import com.microsoft.playwright.options.WaitUntilState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cordis.browser.PageSnapshot;
 import cordis.core.Context;
 import cordis.core.Promise;
 import cordis.core.Service;

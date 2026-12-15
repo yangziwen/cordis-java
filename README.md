@@ -70,7 +70,7 @@ mvn package -DskipTests
 
 > 依赖已存在于本地仓库时，可追加 `-o` 使用离线解析以缩短构建时间；首次拉取（尤其 218MB 的 Playwright 驱动）需要联网。
 
-> Playwright 引入 **218MB** 的 `driver-bundle` jar（229 MB 十进制），首次依赖解析耗时明显增加；该依赖仅服务于 `cordis.browser`，内核不参与。
+> Playwright 引入 **218MB** 的 `driver-bundle` jar（229 MB 十进制），首次依赖解析耗时明显增加；该依赖仅服务于 `cordis.browser.playwright`，内核不参与。
 
 > fat jar 有意排除了 driver-bundle：包里只有 Playwright 的 JS 驱动、没有 node，直接 `--enable-browser` 会报 `Failed to create driver`。补 node 只需跑一次脚本，见「快速开始」。`--enable-cdp`（纯 CDP 引擎）不需要 node 也不需要 Playwright 驱动，有本机 Chrome 即可。
 
@@ -204,12 +204,16 @@ graph TD
 | `cordis.http` | 能力 | `HttpService` `HttpPlugin` `SseParser` `SseCall` `HttpAccessPolicy` |
 | `cordis.fs` | 能力 | `FileSystemService` `FileSystemPlugin` `PathScope` `ApprovalGate` |
 | `cordis.skill` | 能力 | `SkillService` `SkillPlugin` `Skill` |
-| `cordis.browser` | 能力 | `BrowserService` `BrowserPlugin` `PageSnapshot` |
+| `cordis.browser` | 能力 | `PageSnapshot`（两套引擎共享的快照结果类型） |
+| `cordis.browser.playwright` | 能力 | `BrowserService` `BrowserPlugin`（Playwright 引擎，默认） |
 | `cordis.browser.cdp` | 能力 | `CdpBrowserService` `CdpBrowserPlugin` `CdpConnection`（纯 CDP 引擎，不依赖 Playwright / node） |
 | `cordis.shell` | 能力 | `ShellService` `ShellPlugin` `ExecRequest` `ExecResult` `CommandPolicy` |
 | `cordis.agent` | 编排 | `AgentService` `ToolService` `SessionService` `MemoryService` + 插件与套装（`kit`） |
 | `cordis.agent.llm` | wire | `OpenAiLlmClient` |
-| `cordis.agent.fs / http / browser / skill / shell` | 适配 | 各工具类 + `*Tools` 组件（`browser` 包里同时放着 `BrowserTools` 与 `CdpTools`） |
+| `cordis.agent.fs / http / skill / shell` | 适配 | 各工具类 + `*Tools` 组件 |
+| `cordis.agent.browser` | 适配 | `Json` `SnapshotJson`（两套浏览器工具共享的结果编码） |
+| `cordis.agent.browser.playwright` | 适配 | `BrowserTools` + `browser_*` 工具（Playwright 引擎） |
+| `cordis.agent.browser.cdp` | 适配 | `CdpTools` + `cdp_*` 工具（纯 CDP 引擎） |
 | `cordis.app` | 应用 | `AgentServer` `AgentCli` `WorkspaceInitializer` |
 | `cordis.demo` | 验证 | 16 个可执行 demo，见 [验证与回归](#验证与回归) |
 
@@ -927,7 +931,7 @@ src/main/java/cordis/
   http/      ← 原生异步桥接 + SSE + 白名单
   fs/        ← 沙箱与审批
   skill/     ← 清单/正文分离
-  browser/   ← Playwright 封装；browser/cdp/ ← 纯 CDP 引擎（OkHttp WebSocket 直连 Chrome）
+  browser/   ← 共享 PageSnapshot；browser/playwright/ ← Playwright 引擎；browser/cdp/ ← 纯 CDP 引擎
   agent/     ← loop、工具、记忆、会话
   agent/*/   ← 工具适配层（薄封装）
   app/       ← AgentServer / AgentCli
