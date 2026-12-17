@@ -225,6 +225,57 @@
   #modal-ok.danger { border-color: var(--errfg); color: var(--errfg); }
   #modal-ok.danger:hover:not(:disabled) { background: var(--err); }
 
+  /* ---------- 图片：内联渲染 + 工具卡片缩略图 + 大图查看器 ---------- */
+  .answer img {
+    max-width: min(480px, 100%); max-height: 320px;
+    object-fit: contain; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); cursor: zoom-in;
+  }
+  /* 截图/写图工具的结果卡片：缩略图一排，名字超长Ellipsis，不撑破卡片 */
+  .shots { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; }
+  .shot-cell { width: 168px; }
+  .shot {
+    display: block; max-width: 100%; max-height: 120px;
+    object-fit: contain; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); cursor: zoom-in;
+  }
+  .shot-name {
+    margin-top: 2px; font-size: 11px; color: var(--dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #viewer {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 50;
+    display: flex; flex-direction: column;
+    background: rgba(10, 14, 20, .9);
+    opacity: 0; transition: opacity .14s ease;
+  }
+  #viewer[hidden] { display: none; }
+  #viewer.on { opacity: 1; }
+  .viewer-top {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 12px; font-size: 12px; color: var(--fg);
+    border-bottom: 1px solid rgba(127, 145, 170, .3);
+  }
+  #viewer-title { font-weight: 600; flex: 0 0 auto; }
+  #viewer-meta { flex: 1; min-width: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .viewer-actions { flex: 0 0 auto; display: flex; gap: 8px; align-items: center; }
+  #viewer-download { color: var(--accent); font-size: 12px; }
+  .viewer-stage {
+    flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center;
+    padding: 16px; cursor: zoom-out;
+  }
+  .viewer-stage img {
+    max-width: 92vw; max-height: 78vh; object-fit: contain;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+    cursor: zoom-in;
+  }
+  .viewer-stage img.zoom { max-width: none; max-height: none; cursor: zoom-out; }
+  #viewer-error { color: var(--errfg); font-size: 13px; padding: 24px; }
+  .viewer-bottom {
+    display: flex; justify-content: center; gap: 10px;
+    padding: 8px; border-top: 1px solid rgba(127, 145, 170, .3);
+  }
+
   /* 窄屏：左栏改成横向滚动的条；文件树收成右侧抽屉，由 header 的「文件」按钮唤起 */
   @media (max-width: 960px) {
     aside.files {
@@ -307,6 +358,26 @@
   </div>
 </div>
 
+<div id="viewer" hidden>
+  <div class="viewer-top">
+    <span id="viewer-title"></span>
+    <span id="viewer-meta"></span>
+    <div class="viewer-actions">
+      <button id="viewer-copy" type="button">复制路径</button>
+      <a id="viewer-download" href="#" download>下载</a>
+      <button id="viewer-close" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="viewer-stage">
+    <img id="viewer-img" alt="">
+    <div id="viewer-error" hidden></div>
+  </div>
+  <div class="viewer-bottom">
+    <button id="viewer-prev" type="button" title="上一张（←）">←</button>
+    <button id="viewer-next" type="button" title="下一张（→）">→</button>
+  </div>
+</div>
+
 <script src="/vendor/marked.umd.js"></script>
 <script>
 (function () {
@@ -338,6 +409,10 @@
   var KEY = 'cordis.session';
   var session = localStorage.getItem(KEY) || ('web-' + Math.random().toString(36).slice(2, 8));
   localStorage.setItem(KEY, session);
+
+  // /health 的 root（工作区绝对路径）：工具结果里常是绝对路径，/media 只收
+  // 相对路径，得先按它把绝对换回相对
+  var workspaceRoot = '';
   sessionBox.value = session;
   var busy = false;
   var sessionList = [];
@@ -358,6 +433,39 @@
   function esc(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function attr(s) {
+    return esc(s).replace(/"/g, '&quot;');
+  }
+
+  // ---------- 工作区图片 /media ----------
+
+  var IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
+
+  function isImageName(name) {
+    return IMAGE_EXT.test(String(name || ''));
+  }
+
+  // markdown 里写相对路径、截图工具回绝对路径，这一层统一换算成
+  // 「工作区相对路径」；非工作区内容（协议型 URL、盘符路径）返回空串
+  function workspaceRelative(path) {
+    var raw = String(path == null ? '' : path).trim();
+    if (!raw) return '';
+    if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(raw)) return '';
+    if (raw.charAt(0) === '/') {
+      var root = workspaceRoot.replace(/\/+$/, '');
+      if (!root) return '';
+      if (raw === root) return '.';
+      return raw.indexOf(root + '/') === 0 ? raw.slice(root.length + 1) : '';
+    }
+    if (raw.indexOf('./') === 0) raw = raw.slice(2);
+    return raw;
+  }
+
+  function mediaUrl(path) {
+    var rel = workspaceRelative(path);
+    return rel ? '/media?path=' + encodeURIComponent(rel) : '';
   }
 
   // marked 不消毒：只把「原始 HTML」这种 token 的文本转义掉，它就只会显示成字面量。
@@ -383,8 +491,18 @@
       return ' ' + attr + '="#"';
     });
     // 外链新开一页，并断开 window.opener
-    return html.replace(/<a href="(https?:[^"]*)"/gi,
+    html = html.replace(/<a href="(https?:[^"]*)"/gi,
       '<a href="$1" target="_blank" rel="noopener"');
+    // 指向工作区图片的 <img> 改成同源 /media：模型自己写的相对路径不能直接
+    // 打开（页面地址不是工作区），也没必要去 data: 外链；data-media-path
+    // 给查看器的点按代理与同轮图库收集用
+    return html.replace(/<img\s+([^<>]*?)src="([^"]*)"([^<>]*?)>/gi,
+      function (all, before, url, after) {
+        var rel = workspaceRelative(url);
+        if (!rel || !isImageName(url)) return all;
+        return '<img ' + before + 'src="' + mediaUrl(rel) + '" data-media-path="'
+          + attr(rel) + '"' + after + '>';
+      });
   }
 
   // ---------- 对话渲染 ----------
@@ -423,19 +541,74 @@
     box.appendChild(el('summary', null, '⚙ ' + ev.name));
     box.appendChild(pre);
     turn.steps.appendChild(box);
-    turn.pending.push({ name: ev.name, pre: pre });
+    turn.pending.push({ name: ev.name, pre: pre, box: box });
     scrollDown();
+  }
+
+  // 工具结果里指向图片的 path（screenshot 回绝对路径，write_file 回相对路径）：
+  // 只信纯 JSON 结果里的字段名，不做字符串拼凑，非 JSON 的结果一概不猜
+  function toolImagePaths(resultText) {
+    var out = [];
+    var seen = {};
+    try {
+      collectImagePaths(JSON.parse(resultText || ''), out, seen);
+    } catch (e) { /* 不是纯 JSON：按文字展示就好 */ }
+    return out;
+  }
+
+  function collectImagePaths(node, out, seen) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach(function (item) { collectImagePaths(item, out, seen); });
+      return;
+    }
+    for (var key in node) {
+      var value = node[key];
+      if (typeof value === 'string'
+          && (key === 'path' || key === 'image' || key === 'file')
+          && isImageName(value) && mediaUrl(value) && !seen[value]) {
+        seen[value] = true;
+        out.push(value);
+      } else {
+        collectImagePaths(value, out, seen);
+      }
+    }
+  }
+
+  function appendShots(container, paths) {
+    if (!container || !paths.length) return;
+    var row = el('div', 'shots');
+    paths.forEach(function (p) {
+      var url = mediaUrl(p);
+      if (!url) return;
+      var cell = el('div', 'shot-cell');
+      var img = el('img', 'shot');
+      var name = p.split('/').pop();
+      img.src = url;
+      img.alt = name;
+      img.loading = 'lazy';
+      img.title = p;
+      img.dataset.mediaPath = workspaceRelative(p);
+      cell.appendChild(img);
+      cell.appendChild(el('div', 'shot-name', name));
+      row.appendChild(cell);
+    });
+    if (row.childNodes.length) container.appendChild(row);
   }
 
   function finishTool(turn, ev) {
     for (var i = 0; i < turn.pending.length; i++) {
       if (turn.pending[i].name === ev.name) {
-        turn.pending.splice(i, 1)[0].pre.textContent += '\n结果：' + (ev.result || '');
+        var item = turn.pending.splice(i, 1)[0];
+        item.pre.textContent += '\n结果：' + (ev.result || '');
+        appendShots(item.box, toolImagePaths(ev.result));
         scrollDown();
         return;
       }
     }
-    turn.steps.appendChild(el('div', null, '⚙ ' + ev.name + ' → ' + (ev.result || '')));
+    var fallback = el('div', null, '⚙ ' + ev.name + ' → ' + (ev.result || ''));
+    turn.steps.appendChild(fallback);
+    appendShots(fallback, toolImagePaths(ev.result));
     scrollDown();
   }
 
@@ -685,6 +858,10 @@
         var child = treeRow(childPath, entry.name, isDir, depth + 1, isDir ? '' : bytes(entry.sizeBytes));
         if (isDir) {
           child.addEventListener('click', function () { toggleDir(child, childPath, depth + 1); });
+        } else if (isImageName(entry.name)) {
+          // 图片文件：点这一行直接进大图查看器（不用展开什么，也没有别的动作）
+          child.style.cursor = 'zoom-in';
+          child.addEventListener('click', function () { openImage(childPath, [childPath]); });
         }
         kids.appendChild(child);
       });
@@ -913,6 +1090,135 @@
     }
   });
 
+  // ---------- 图片查看器（lightbox） ----------
+
+  var viewer = document.getElementById('viewer');
+  var viewerImg = document.getElementById('viewer-img');
+  var viewerTitle = document.getElementById('viewer-title');
+  var viewerMeta = document.getElementById('viewer-meta');
+  var viewerError = document.getElementById('viewer-error');
+  var viewerCopy = document.getElementById('viewer-copy');
+  var viewerDownload = document.getElementById('viewer-download');
+  var viewerClose = document.getElementById('viewer-close');
+  var viewerPrev = document.getElementById('viewer-prev');
+  var viewerNext = document.getElementById('viewer-next');
+  var viewerGallery = [];
+  var viewerIndex = 0;
+
+  function showViewerImage() {
+    var path = viewerGallery[viewerIndex];
+    var url = mediaUrl(path);
+    var name = path.split('/').pop();
+    viewerTitle.textContent = name;
+    viewerMeta.textContent = path;
+    viewerError.hidden = true;
+    viewerImg.classList.remove('zoom');
+    viewerPrev.disabled = viewerNext.disabled = viewerGallery.length < 2;
+    viewerDownload.href = url;
+    viewerDownload.setAttribute('download', name);
+    // 尺寸从解码结果读，大小从 HEAD 的 X-Media-Size 读；拿不到就不显示，不猜
+    viewerImg.onload = function () {
+      var info = path + ' · ' + viewerImg.naturalWidth + '×' + viewerImg.naturalHeight;
+      fetch(url, { method: 'HEAD' }).then(function (res) {
+        var size = parseInt(res.headers.get('X-Media-Size') || '0', 10);
+        if (size > 0) info += ' · ' + bytes(size);
+        viewerMeta.textContent = info;
+      }).catch(function () { viewerMeta.textContent = info; });
+    };
+    viewerImg.onerror = function () {
+      viewerError.hidden = false;
+      viewerError.textContent = '图片加载失败：' + path;
+    };
+    viewerImg.src = url;
+  }
+
+  function openImage(path, gallery) {
+    viewerGallery = gallery && gallery.length ? gallery.slice() : [path];
+    var index = viewerGallery.indexOf(path);
+    if (index < 0) {
+      viewerGallery = [path];
+      viewerIndex = 0;
+    } else {
+      viewerIndex = index;
+    }
+    viewer.hidden = false;
+    viewer.classList.add('on');
+    showViewerImage();
+  }
+
+  function closeViewer() {
+    viewer.classList.remove('on');
+    viewer.hidden = true;
+    viewerImg.removeAttribute('src');   // 大图不再占内存
+  }
+
+  function stepViewer(delta) {
+    if (viewerGallery.length < 2) return;
+    viewerIndex = (viewerIndex + delta + viewerGallery.length) % viewerGallery.length;
+    showViewerImage();
+  }
+
+  // 复制失败没有剪贴板权限时退回 execCommand；再不行也只是没复制上，不报错栈
+  function copyViewerPath() {
+    var path = viewerGallery[viewerIndex];
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(path).then(function () {
+        note('已复制：' + path);
+      }, function () { note('复制失败，路径：' + path); });
+      return;
+    }
+    var box = el('textarea');
+    box.value = path;
+    document.body.appendChild(box);
+    box.select();
+    try { document.execCommand('copy'); note('已复制：' + path); }
+    catch (e) { note('复制失败，路径：' + path); }
+    document.body.removeChild(box);
+  }
+
+  viewerClose.addEventListener('click', closeViewer);
+  viewerCopy.addEventListener('click', copyViewerPath);
+  viewerPrev.addEventListener('click', function () { stepViewer(-1); });
+  viewerNext.addEventListener('click', function () { stepViewer(1); });
+  // 点图片本体：适应 ⇄ 1:1；点前景空白（遮罩、舞台）就是关闭
+  viewer.addEventListener('click', function (e) {
+    if (e.target === viewerImg) {
+      e.stopPropagation();
+      viewerImg.classList.toggle('zoom');
+    } else if (e.target === viewer || e.target.classList.contains('viewer-stage')) {
+      closeViewer();
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (viewer.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeViewer();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepViewer(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepViewer(1);
+    }
+  });
+
+  // 对话区里所有工作区图片（回答内联图 + 工具缩略图）都从这一处冒泡处理；
+  // 同一轮的图片串成图库，←/→ 在它们之间翻
+  logBox.addEventListener('click', function (e) {
+    var img = e.target;
+    if (!(img && img.tagName === 'IMG' && img.dataset.mediaPath)) return;
+    e.preventDefault();
+    var turn = img.closest ? img.closest('.turn') : null;
+    var gallery = [];
+    if (turn) {
+      var imgs = turn.querySelectorAll('img[data-media-path]');
+      for (var i = 0; i < imgs.length; i++) gallery.push(imgs[i].dataset.mediaPath);
+    }
+    if (gallery.indexOf(img.dataset.mediaPath) < 0) gallery.unshift(img.dataset.mediaPath);
+    openImage(img.dataset.mediaPath, gallery);
+  });
+
   // /reset 删除库内历史；返回 promise 供两种入口复用
   function resetSession(id) {
     return fetch('/reset', {
@@ -975,6 +1281,7 @@
 
   function loadHealth() {
     return fetch('/health').then(function (res) { return res.json(); }).then(function (h) {
+      workspaceRoot = h.root || '';
       meta.textContent = h.model + ' · ' + h.tools.length + ' 个工具 · 技能 ' + h.skills
         + ' · 写入 ' + h.write + ' · 浏览器 ' + h.browser;
       // 根目录名当作文件树的标题；沙箱根是绝对路径，只要最后一截

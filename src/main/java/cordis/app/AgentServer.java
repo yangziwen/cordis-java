@@ -28,6 +28,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -222,6 +223,34 @@ public final class AgentServer implements AutoCloseable {
     /** 单个请求体上限，挡住「一条 curl 喂 500MB」这种内存事故 */
     private static final int MAX_REQUEST_BYTES = 1 << 20;
 
+    /** /media 单文件上限：32 MB，超过按 413 拒绝，不流式 */
+    private static final long MAX_MEDIA_BYTES = 32L * 1024 * 1024;
+
+    /** 图片 MIME 白名单：只认这些扩展名，其余一律拒绝（与 nosniff 双保险） */
+    private static final Map<String, String> MEDIA_TYPES = mediaTypes();
+
+    private static Map<String, String> mediaTypes()
+    {
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        map.put("png", "image/png");
+        map.put("jpg", "image/jpeg");
+        map.put("jpeg", "image/jpeg");
+        map.put("gif", "image/gif");
+        map.put("webp", "image/webp");
+        map.put("svg", "image/svg+xml");
+        map.put("bmp", "image/bmp");
+        map.put("ico", "image/x-icon");
+        map.put("avif", "image/avif");
+        return map;
+    }
+
+    private static String mediaMime(String fileName)
+    {
+        int dot = fileName.lastIndexOf('.');
+        String ext = dot < 0 ? "" : fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return MEDIA_TYPES.get(ext);
+    }
+
     private static final int HTTP_THREADS = 16;
 
     /** `/reveal` 等子进程的上限：它占着一个 HTTP 线程，不能无限等 */
@@ -259,7 +288,10 @@ public final class AgentServer implements AutoCloseable {
     private static final String BASE_SYSTEM =
             "你可以调用工具。system 里如果有技能清单，遇到匹配的任务必须先 use_skill"
                     + " 加载该技能的正文，再严格按正文的指引操作；不得仅凭清单里的描述直接动手。"
-                    + "回答用中文，简洁。";
+                    + "回答用中文，简洁。"
+                    + "要展示工作区里的图片（模型生成的 SVG/PNG、浏览器截图等），回答里用 Markdown"
+                    + " 图片语法 ![说明](工作区相对路径) 引用，控制台会直接渲染；"
+                    + "截图工具结果卡片会自动出缩略图。";
 
     private final Config config;
 
@@ -408,6 +440,7 @@ public final class AgentServer implements AutoCloseable {
             http.createContext("/files", this::handleFiles);
             http.createContext("/approvals", this::handleApprovals);
             http.createContext("/reveal", this::handleReveal);
+            http.createContext("/media", this::handleMedia);
             http.createContext("/vendor", this::handleVendor);
             http.setExecutor(Executors.newFixedThreadPool(HTTP_THREADS, r -> {
                 Thread thread = new Thread(r, "agent-server-http");
@@ -1001,6 +1034,102 @@ public final class AgentServer implements AutoCloseable {
         } catch (Exception e)
         {
             LOG.warn("reveal failed", e);
+            writeError(exchange, 500, messageOf(e));
+        }
+    }
+
+    /**
+     * 把工作区里的一张图片以正确的 Content-Type 直接供出，供网页控制台的内联
+     * {@code <img>} 与图片查看器使用。前端只传<b>工作区相对路径</b>，绝对路径、
+     * {@code ..} 越界、符号链接逃逸都由 {@link FileSystemService#absoluteSync}
+     * 拒掉——这一层是沙箱的一部分，不是「顺便校验」。
+     *
+     * <p>格式白名单 + 固定 Content-Type + {@code nosniff}：即使有人构造出
+     * 「图片扩展名 + 脚本内容」也只会以图片类型供出。SVG 单独加
+     * {@code Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox}
+     * 与 {@code Content-Disposition: inline}：SVG 可以内联脚本，sandbox 指令把它
+     * 降级成纯静态图，同时不禁止模型看到的缩略图。{@code Cache-Control: no-store}
+     * 是因为截图文件会被同名覆盖，不能缓存。
+     */
+    private void handleMedia(HttpExchange exchange)
+    {
+        String method = exchange.getRequestMethod();
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method))
+        {
+            writeError(exchange, 405, "use GET");
+            return;
+        }
+        try
+        {
+            FileSystemService fs = ctx == null ? null : ctx.get("filesystem");
+            if (fs == null)
+            {
+                writeError(exchange, 400, "filesystem is not enabled");
+                return;
+            }
+            String raw = queryParam(exchange, "path");
+            if (raw.isEmpty())
+            {
+                writeError(exchange, 400, "path is required");
+                return;
+            }
+            Path target = fs.absoluteSync(raw);
+            String mime = mediaMime(target.getFileName() == null
+                    ? "" : target.getFileName().toString());
+            if (mime == null)
+            {
+                writeError(exchange, 415, "unsupported media type");
+                return;
+            }
+            if (!Files.isRegularFile(target))
+            {
+                writeError(exchange, 404, "no such file: " + raw);
+                return;
+            }
+            long size = Files.size(target);
+            if (size > MAX_MEDIA_BYTES)
+            {
+                writeError(exchange, 413, "media too large: " + size + " bytes");
+                return;
+            }
+            Headers headers = exchange.getResponseHeaders();
+            headers.set("Content-Type", mime);
+            headers.set("X-Content-Type-Options", "nosniff");
+            headers.set("Cache-Control", "no-store");
+            // JDK 的 HttpServer 不允许 HEAD 带 content-length（会告警并丢掉），
+            // 文件大小改走自定义头；前端查看器的元信息栏读它
+            headers.set("X-Media-Size", String.valueOf(size));
+            if ("image/svg+xml".equals(mime))
+            {
+                headers.set("Content-Security-Policy",
+                        "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+                headers.set("Content-Disposition", "inline");
+            }
+            if (!"HEAD".equalsIgnoreCase(method))
+            {
+                exchange.sendResponseHeaders(200, size);
+                try (InputStream in = Files.newInputStream(target);
+                     OutputStream out = exchange.getResponseBody())
+                {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) > 0)
+                    {
+                        out.write(buffer, 0, read);
+                    }
+                }
+            } else
+            {
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+            }
+        } catch (IllegalArgumentException e)
+        {
+            // 越界/空路径是客户端传错，不是服务端故障
+            writeError(exchange, 400, messageOf(e));
+        } catch (Exception e)
+        {
+            LOG.warn("media failed", e);
             writeError(exchange, 500, messageOf(e));
         }
     }

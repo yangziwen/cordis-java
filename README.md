@@ -664,6 +664,7 @@ debug = false
 | GET | `/vendor/marked.umd.js` | 页面依赖的第三方静态资源；白名单（不参与拼 classpath 路径），`Content-Type` 与一天缓存由服务端给 |
 | GET | `/files?path=素材` | → `{"path","entries":[{"name","type":"dir|file","sizeBytes"}]}` 列一层目录（不递归），`path` 省略即工作区根；走同一套沙箱，越界与不存在都回 400 |
 | POST | `/reveal` | `{"path":"素材/产品说明.md"}` → `{"path","target","opened":true}` 让系统文件管理器打开它所在的目录（访达 `open -R` 选中）；越界 400、不存在 404、没有图形界面 500 |
+| GET/HEAD | `/media?path=素材/架构图.png` | 按白名单 MIME 供出工作区图片（png/jpg/jpeg/gif/webp/svg/bmp/ico/avif，≤ 32 MB）：固定 `Content-Type` + `X-Content-Type-Options: nosniff`、`Cache-Control: no-store`；SVG 另加 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`；HEAD 回 `X-Media-Size`。路径走同一套沙箱，越界 400、类型不在白名单 415、超过 32 MB 413 |
 | GET | `/approvals` | 待审命令：`{"timeoutMs","pending":[{"id","program","command","cwd","requestedAt","waitedMs","argv"}]}`；未开 `--exec-approve` 时回 400（端点存在但明确告诉你没人会批） |
 | POST | `/approvals` | `{"id":"...","allow":true}`（`allow` 为 false 即拒绝） → `{"ok","id","allow"}`；id 未知或已判过回 404 |
 
@@ -768,6 +769,8 @@ CLI 完全静默、命令直接执行。
 窄屏（≤960px）文件树收成右侧抽屉，由头部「文件」按钮唤起、抽屉内 `×` 收起；≤720px 左栏退化成可横向滚动的条，不占高度。
 
 已知取舍：终答渲染 markdown，但不做语法高亮——多一份静态资源只为代码块的颜色，不值；工具结果与用户消息仍是纯文本，那是排查时的原文。
+
+**图片呈现**：终答里 Markdown 引用工作区图片（`![说明](素材/架构图.png)`）会被改写成同源 `/media?path=...` 直接渲染，模型生成的 SVG/PNG 与浏览器截图都适用；截图/写图工具的结果卡片自动出缩略图；文件树里的图片文件点行直接预览。点任意图片开大图查看器：适应/1:1 切换、←/→ 翻同轮图库、Esc 或点空白关闭，顶栏给出文件名、路径、像素尺寸与大小，另有「复制路径」「下载」。`BASE_SYSTEM` 里也写了图片引用约定，模型生成图片后知道怎么用 Markdown 指给它。
 
 ### 在自有代码中装配
 
