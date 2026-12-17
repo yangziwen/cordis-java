@@ -65,6 +65,32 @@
   .session:hover .s-del, .s-del:focus { opacity: 1; }
   .s-del:hover:not(:disabled) { color: var(--errfg); background: var(--err); border: none; }
   @media (hover: none) { .s-del { opacity: 1; } }
+
+  /* ---------- 批量选择/删除会话 ---------- */
+  #batch-toggle { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+  #batch-toggle.on { border-color: var(--accent); color: var(--accent); background: var(--accent-weak); }
+  .batch-bar {
+    display: flex; align-items: center; gap: 6px;
+    margin: 0 8px 6px; padding: 6px 8px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 12px;
+  }
+  .batch-bar[hidden] { display: none; }
+  .batch-count {
+    flex: 1; min-width: 0; color: var(--dim); font-size: 11px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .batch-bar button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+  .batch-bar button.danger { color: var(--errfg); border-color: var(--errfg); }
+  .batch-bar button.danger:hover:not(:disabled) { background: var(--err); color: var(--errfg); }
+  /* 批量模式下的勾选框：平时不占位，只有每行前面多出一格 */
+  .s-check {
+    flex: 0 0 auto; width: 16px; height: 16px; margin-left: 2px;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); border-radius: 4px;
+    font-size: 11px; line-height: 1; color: transparent;
+  }
+  .session.checked { border-color: var(--accent); background: var(--accent-weak); }
+  .session.checked .s-check { background: var(--accent); border-color: var(--accent); color: #fff; }
   .side-foot { padding: 10px 12px; border-top: 1px solid var(--line); display: flex; gap: 6px; }
   #session {
     flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px;
@@ -300,7 +326,14 @@
   <aside>
     <div class="brand">
       <strong>Cordis Agent</strong>
+      <button id="batch-toggle" type="button" title="批量选择并删除会话">批量</button>
       <button id="new" type="button" title="开一个全新会话">＋ 新会话</button>
+    </div>
+    <div id="batch-bar" class="batch-bar" hidden>
+      <button id="batch-all" type="button" title="全选 / 取消全选">全选</button>
+      <span id="batch-count" class="batch-count"></span>
+      <button id="batch-delete" type="button" class="danger" title="删除选中的会话">删除</button>
+      <button id="batch-done" type="button" title="退出批量模式">完成</button>
     </div>
     <div id="sessions" class="sessions"></div>
     <div class="side-foot">
@@ -389,6 +422,12 @@
   var stopBtn = document.getElementById('stop');
   var resetBtn = document.getElementById('reset');
   var newBtn = document.getElementById('new');
+  var batchToggle = document.getElementById('batch-toggle');
+  var batchBar = document.getElementById('batch-bar');
+  var batchAll = document.getElementById('batch-all');
+  var batchCount = document.getElementById('batch-count');
+  var batchDelete = document.getElementById('batch-delete');
+  var batchDone = document.getElementById('batch-done');
   var sessionBox = document.getElementById('session');
   var sideBox = document.getElementById('sessions');
   var meta = document.getElementById('meta');
@@ -416,6 +455,8 @@
   sessionBox.value = session;
   var busy = false;
   var sessionList = [];
+  var batchMode = false;
+  var batchSel = [];
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -718,6 +759,7 @@
       stopBtn.disabled = false;
       stopBtn.textContent = '停止';
     }
+    syncBatchBar();
   }
 
   // 打断这一轮。服务端的取消粒度是“轮”不是毫秒：正在跑的模型调用与工具执行
@@ -957,45 +999,112 @@
     return (date.getMonth() + 1) + '/' + date.getDate();
   }
 
+  // 批量选择集只保留当前列表里还存在的 id（会话可能被其他入口重置/删除）
+  function pruneBatchSel() {
+    batchSel = batchSel.filter(function (id) {
+      return sessionList.some(function (item) { return item.id === id; });
+    });
+  }
+
+  // 批量栏跟模式、选中数、忙碌态、列表长度同步：按钮状态全从这两份状态推出来
+  function syncBatchBar() {
+    batchBar.hidden = !batchMode;
+    batchToggle.classList.toggle('on', batchMode);
+    if (!batchMode) return;
+    pruneBatchSel();
+    var total = sessionList.length;
+    var n = batchSel.length;
+    batchCount.textContent = '已选 ' + n + ' / ' + total;
+    batchAll.textContent = total > 0 && n === total ? '取消全选' : '全选';
+    batchAll.disabled = total === 0;
+    batchDelete.disabled = n === 0 || busy;
+    batchDelete.textContent = n ? '删除 (' + n + ')' : '删除';
+  }
+
+  function setBatchMode(on) {
+    batchMode = on;
+    if (!on) batchSel = [];
+    syncBatchBar();
+    renderSessions();
+  }
+
+  function toggleBatchItem(id) {
+    var at = batchSel.indexOf(id);
+    if (at >= 0) batchSel.splice(at, 1);
+    else batchSel.push(id);
+    renderSessions();
+  }
+
+  function toggleBatchAll() {
+    pruneBatchSel();
+    if (sessionList.length > 0 && batchSel.length === sessionList.length) {
+      batchSel = [];
+    } else {
+      batchSel = sessionList.map(function (item) { return item.id; });
+    }
+    renderSessions();
+  }
+
   function renderSessions() {
     sideBox.innerHTML = '';
+    if (batchMode) pruneBatchSel();
     if (!sessionList.length) {
       sideBox.appendChild(el('div', 'empty', '还没有历史会话，发一条消息就会出现在这里'));
+      syncBatchBar();
       return;
     }
     sessionList.forEach(function (item) {
-      var row = el('div', 'session' + (item.id === session ? ' on' : ''));
+      var checked = batchMode && batchSel.indexOf(item.id) >= 0;
+      var row = el('div', 'session' + (item.id === session ? ' on' : '') + (checked ? ' checked' : ''));
       row.title = (item.title || item.id) + '\n' + item.id;
+      if (batchMode) row.style.cursor = 'pointer';
+
+      if (batchMode) {
+        // 勾选框只做视觉提示，点整行都是切换选中（含键盘激活的 .s-main）
+        row.appendChild(el('span', 's-check', '✓'));
+      }
 
       var main = el('button', 's-main');
       main.type = 'button';
       main.appendChild(el('span', 's-title', item.title || item.id));
       main.appendChild(el('span', 's-meta',
         (item.messages ? item.messages + ' 条 · ' : '') + ago(item.updatedAt)));
-      main.addEventListener('click', function () {
-        switchTo(item.id);
-      });
+      if (batchMode) {
+        row.addEventListener('click', function (e) {
+          e.preventDefault();
+          toggleBatchItem(item.id);
+        });
+      } else {
+        main.addEventListener('click', function () {
+          switchTo(item.id);
+        });
+      }
       row.appendChild(main);
 
-      var del = el('button', 's-del', '×');
-      del.type = 'button';
-      del.title = '删除该会话的历史';
-      del.addEventListener('click', function (e) {
-        e.stopPropagation();
-        deleteSession(item.id);
-      });
-      row.appendChild(del);
+      if (!batchMode) {
+        var del = el('button', 's-del', '×');
+        del.type = 'button';
+        del.title = '删除该会话的历史';
+        del.addEventListener('click', function (e) {
+          e.stopPropagation();
+          deleteSession(item.id);
+        });
+        row.appendChild(del);
+      }
 
       sideBox.appendChild(row);
     });
+    syncBatchBar();
   }
 
   function loadSessions() {
-    fetch('/sessions').then(function (res) { return res.json(); }).then(function (data) {
+    return fetch('/sessions').then(function (res) { return res.json(); }).then(function (data) {
       sessionList = data.sessions || [];
       renderSessions();
+      return true;
     }).catch(function () {
-      // 列表拉不到不影响对话本身
+      // 列表拉不到不影响对话本身；回 false 让调用方知道没刷新成
+      return false;
     });
   }
 
@@ -1258,6 +1367,68 @@
     });
   }
 
+  // 批量删除：逐条串行调 /reset（不让一批请求同时压在服务端），
+  // 最后以 /sessions 回读为准；失败的会话留在列表里并保持选中
+  function batchDeleteSelected() {
+    if (busy) return;
+    pruneBatchSel();
+    var ids = batchSel.slice();
+    if (!ids.length) return;
+    confirmDialog({
+      title: '批量删除会话',
+      text: '选中的 ' + ids.length + ' 个会话的全部历史将被删除，不可撤销。',
+      ok: '删除 ' + ids.length + ' 个',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      batchAll.disabled = true;
+      batchDelete.disabled = true;
+      batchDone.disabled = true;
+      var failedIds = [];
+      var failedMsgs = [];
+      var chain = Promise.resolve();
+      ids.forEach(function (id) {
+        chain = chain.then(function () {
+          return resetSession(id).catch(function (e) {
+            failedIds.push(id);
+            failedMsgs.push(id + '（' + (e.message || e) + '）');
+          });
+        });
+      });
+      chain.then(function () {
+        return loadSessions();
+      }).then(function (loaded) {
+        batchAll.disabled = false;
+        batchDone.disabled = false;
+        var deleted = ids.filter(function (id) {
+          return failedIds.indexOf(id) < 0;
+        });
+        // 回读失败时列表还是删前的快照：本地先按删除结果剪一遍，至少不显示幽灵行
+        if (!loaded) {
+          sessionList = sessionList.filter(function (item) {
+            return deleted.indexOf(item.id) < 0;
+          });
+        }
+        // 当前会话被删掉了（且没失败）就换一个全新会话
+        if (deleted.indexOf(session) >= 0) {
+          logBox.innerHTML = '';
+          applySession(genId());
+        }
+        if (!failedIds.length) {
+          batchMode = false;
+          batchSel = [];
+          renderSessions();
+          note('已删除 ' + deleted.length + ' 个会话。');
+        } else {
+          batchSel = failedIds.slice();
+          renderSessions();
+          note('已删除 ' + deleted.length + ' 个；' + failedIds.length
+            + ' 个失败：' + failedMsgs.join('；'));
+        }
+      });
+    });
+  }
+
   // 同一个 session 在终端里聊过，打开页面时先回放问答主干
   function loadHistory() {
     fetch('/history', {
@@ -1443,6 +1614,10 @@
 
   newBtn.addEventListener('click', newSession);
 
+  batchToggle.addEventListener('click', function () { setBatchMode(!batchMode); });
+  batchAll.addEventListener('click', toggleBatchAll);
+  batchDelete.addEventListener('click', batchDeleteSelected);
+  batchDone.addEventListener('click', function () { setBatchMode(false); });
   stopBtn.addEventListener('click', stopRun);
 
   gateAllow.addEventListener('click', function () { decide(true); });
